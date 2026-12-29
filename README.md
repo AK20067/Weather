@@ -29,6 +29,10 @@ The first run downloads several past runs of every model. It stops at 40 minutes
 
 Precip type: snow where at least half the liquid in the step fell as snow, otherwise rain. Sleet and freezing rain come from the model's own flags at the start or end of the step, so with 3 and 6 h steps brief icing in between can be missed.
 
+ECMWF: a new run appears at 0.25° first and is replaced by the 0.1° version once that is fully published, about 2 hours later. The map title shows which one you are looking at.
+
+Colors are drawn at screen resolution with smooth curves between grid points. That makes edges cleaner; it does not add forecast detail.
+
 Snow liquid source: ECMWF `sf`, HRRR accumulated `WEASD`, RRFS `TSNOWP`. GFS has no snow total, so each step's precip is multiplied by the share of the step flagged as snow (average of the snow flag at its start and end). GFS snow is therefore the roughest of the four, mainly near the rain/snow line.
 
 ## Changing things

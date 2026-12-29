@@ -45,11 +45,11 @@ def bases_for(name):
     return [f"{local}/{name}"] if local else MODELS[name]["bases"]
 
 
-def get_index(name, run, h):
+def get_index(name, run, h, path="path"):
     """Return (grib_url, [record, ...]) from the first server that has the file."""
     m = MODELS[name]
     for base in bases_for(name):
-        url = f"{base}/{m['path'](run, h)}"
+        url = f"{base}/{m[path](run, h)}"
         idx = url[: -len("grib2")] + "index" if m["index"] == "json" else url + ".idx"
         try:
             r = http.get(idx, timeout=30)
@@ -279,8 +279,8 @@ def read_plane(path, name, grid):
     return np.cumsum(d, axis=1, dtype="<i2") * PACK[name][0] + PACK[name][1]
 
 
-def load_hour(name, run, h, grid):
-    url, recs = get_index(name, run, h)
+def load_hour(name, run, h, grid, path="path"):
+    url, recs = get_index(name, run, h, path)
     want = choose(name, recs, h)
     out = {}
     flags = {}
@@ -304,6 +304,47 @@ def load_hour(name, run, h, grid):
         out["pcp"] = out["snw"] = zero
         out.setdefault("csnow", zero)
     return out
+
+
+def upgrade_run(name, run, grid, args, deadline):
+    """Switch a run to the higher-resolution files once all of them are published.
+    Built in a side folder and swapped in whole, so a run never mixes resolutions.
+    Returns the number of new frames, or None if the normal files should be used."""
+    m = MODELS[name]
+    rid = run.strftime("%Y%m%d%H")
+    folder = DATA / name / rid
+    if (folder / "fine").exists():
+        return 0
+    hours = [h for h in m["hours"](run.hour) if h <= args.max_hour]
+    try:
+        get_index(name, run, hours[-1], "fine_path")
+    except NotReady:
+        return None
+    side = DATA.parent.parent / "work" / rid
+    shutil.rmtree(side, ignore_errors=True)
+    side.mkdir(parents=True)
+    try:
+        with ThreadPoolExecutor(4) as pool:
+            for k in range(0, len(hours), 4):
+                if time.time() > deadline:
+                    print(f"  {name} {rid}: no time left for {m['fine_res']}, will retry next time")
+                    return None
+                jobs = [(h, pool.submit(load_hour, name, run, h, grid, "fine_path")) for h in hours[k:k + 4]]
+                for h, job in jobs:
+                    f = job.result()
+                    f["snw"] = np.minimum(f["snw"], f["pcp"])
+                    write_frame(side / f"{h:03d}.bin", h, f, grid)
+        (side / "fine").write_text(m["fine_res"])
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(side, folder)
+    except Exception as e:
+        print(f"  {name} {rid}: {m['fine_res']} FAILED, using {m['res']}: {type(e).__name__}: {e}")
+        return None
+    finally:
+        shutil.rmtree(side, ignore_errors=True)
+    print(f"  {name} {rid}: +{len(hours)} hours at {m['fine_res']}, complete")
+    return len(hours)
 
 
 def update_run(name, run, grid, args, deadline):
@@ -359,6 +400,23 @@ def trim():
         del size[d]
 
 
+def check_layout():
+    """Delete a model's stored runs if its grid or the file layout has changed."""
+    want = {n: f"{FORMAT} {m['dx']} {REGION}" for n, m in MODELS.items()}
+    mark, old = DATA / "format.json", DATA / "format.txt"
+    have = json.loads(mark.read_text()) if mark.exists() else {}
+    if old.exists():  # first version of this check; only ECMWF's grid changed since
+        if old.read_text() == FORMAT:
+            have = {n: w for n, w in want.items() if n != "ecmwf"}
+        old.unlink()
+    for n in MODELS:
+        if have.get(n) != want[n] and (DATA / n).exists():
+            print(f"{n}: grid or file layout changed, downloading its runs again")
+            shutil.rmtree(DATA / n)
+    DATA.mkdir(parents=True, exist_ok=True)
+    mark.write_text(json.dumps(want))
+
+
 def write_manifest(grids):
     models = {}
     for name, m in MODELS.items():
@@ -366,7 +424,8 @@ def write_manifest(grids):
         for d in sorted((DATA / name).glob("*"), reverse=True)[: m["keep"]]:
             hrs = sorted(int(p.stem) for p in d.glob("*.bin"))
             if hrs:
-                runs.append(dict(id=d.name, hours=hrs, last=m["hours"](int(d.name[8:]))[-1]))
+                res = m.get("fine_res" if (d / "fine").exists() else "res", "")
+                runs.append(dict(id=d.name, hours=hrs, last=m["hours"](int(d.name[8:]))[-1], res=res))
         if runs:
             models[name] = dict(label=m["label"], detail=m["detail"], grid=grids[name].meta(), runs=runs)
     DATA.mkdir(parents=True, exist_ok=True)
@@ -389,12 +448,7 @@ def main():
     names = args.models.split(",")
     grids = {n: Grid(m["dx"]) for n, m in MODELS.items()}
     new, failed = 0, []
-    mark = DATA / "format.txt"
-    if DATA.exists() and (not mark.exists() or mark.read_text() != FORMAT):
-        print("stored files use an older layout: downloading all runs again")
-        shutil.rmtree(DATA)
-    DATA.mkdir(parents=True, exist_ok=True)
-    mark.write_text(FORMAT)
+    check_layout()
     # newest run of every model first, then work backwards through older runs
     for back in range(max(MODELS[n]["keep"] for n in names) + 1):
         for n in names:
@@ -402,7 +456,8 @@ def main():
                 continue
             run = latest - timedelta(hours=6 * back)
             try:
-                new += update_run(n, run, grids[n], args, deadline)
+                got = upgrade_run(n, run, grids[n], args, deadline) if "fine_path" in MODELS[n] else None
+                new += update_run(n, run, grids[n], args, deadline) if got is None else got
             except Exception as e:  # one broken model must not stop the others
                 failed.append(n)
                 print(f"  {n} {run:%Y%m%d%H}: FAILED: {type(e).__name__}: {e}")

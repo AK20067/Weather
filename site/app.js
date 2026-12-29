@@ -38,7 +38,9 @@ function say(msg) { $("note").hidden = !msg; $("note").textContent = msg || ""; 
 /* ---------- data ---------- */
 async function getBytes(path) {
   if (window.EMBED) return Uint8Array.from(atob(window.EMBED[path]), c => c.charCodeAt(0));
-  const r = await fetch(path, path.endsWith("manifest.json") ? {cache: "no-cache"} : {});
+  // a run can be replaced by a higher-resolution one under the same name, so tag the address
+  const [, m, id] = path.split("/"), res = M?.models[m]?.runs.find(r => r.id === id)?.res;
+  const r = await fetch(path + (res ? "?v=" + encodeURIComponent(res) : ""), path.endsWith("manifest.json") ? {cache: "no-cache"} : {});
   if (!r.ok) throw Error(`HTTP ${r.status}`);
   return new Uint8Array(await r.arrayBuffer());
 }
@@ -101,16 +103,16 @@ async function values(prod, h) {
   const a = A[P.field], out = new Float32Array(a.length);
   if (P.field === "t2m") for (let i = 0; i < a.length; i++) out[i] = a[i] * 1.8 + 32;
   else for (let i = 0; i < a.length; i++) out[i] = Math.max(0, a[i] - (B ? B[P.field][i] : 0)) * P.k;
-  let kind = null;
-  if (P.types) { // 0 rain, 1 snow, 2 sleet, 3 freezing rain
-    kind = new Uint8Array(a.length);
-    for (let i = 0; i < a.length; i++) {
-      const wet = a[i] - (B ? B.pcp[i] : 0), snow = wet > 0 ? (A.snw[i] - (B ? B.snw[i] : 0)) / wet : 0;
-      const ice = A.ice[i] || (B ? B.ice[i] : 0);
-      kind[i] = ice && snow < .75 ? (ice === 1 ? 3 : 2) : snow >= .5 ? 1 : 0;
+  let mix = null;
+  if (P.types) { // step snow liquid, and freezing rain / sleet flags as 0-1 fields so their edges can be smoothed
+    const n = a.length, snow = new Float32Array(n), fz = new Float32Array(n), sl = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      snow[i] = Math.max(0, A.snw[i] - (B ? B.snw[i] : 0)) * P.k;
+      const ice = A.ice[i] || (B ? B.ice[i] : 0); if (ice === 1) fz[i] = 1; else if (ice === 2) sl[i] = 1;
     }
+    mix = [snow, fz, sl];
   }
-  return {out, kind, F: A, hours: h - b};
+  return {out, mix, F: A, hours: h - b};
 }
 
 /* ---------- map ---------- */
@@ -120,7 +122,7 @@ map.createPane("base").style.zIndex = 200; map.createPane("wx").style.zIndex = 3
 map.createPane("lines").style.zIndex = 400; map.createPane("iso").style.zIndex = 450;
 for (const p of ["base","wx","lines","iso"]) map.getPane(p).style.pointerEvents = "none";
 const cv = document.createElement("canvas"), ctx = cv.getContext("2d");
-let overlay, iso = L.layerGroup().addTo(map), cities = L.layerGroup().addTo(map), counties, last = null, popup = null;
+let iso = L.layerGroup().addTo(map), cities = L.layerGroup().addTo(map), counties, last = null, popup = null;
 const icon = (cls, html, size) => L.divIcon({className: "", html: `<div class="${cls}">${html}</div>`, iconSize: size || [0,0]});
 
 async function drawBase() {
@@ -139,33 +141,85 @@ function drawCities() {
 map.on("zoomend", drawCities);
 
 const rgb = c => [1,3,5].map(i => parseInt(c.slice(i, i+2), 16));
-function paint(vals, P, g, kind) {
-  const up = Math.max(1, Math.round(1150 / g.nx)), W = (g.nx-1)*up+1, H = (g.ny-1)*up+1;
-  cv.width = W; cv.height = H;
-  const img = ctx.createImageData(W, H), px = new Uint32Array(img.data.buffer);
-  const th = P.scale.map(s => s[0]), col = P.scale.map(s => rgb(s[1])), pack = c => (255<<24 | c[2]<<16 | c[1]<<8 | c[0]) >>> 0;
-  const solid = col.map(pack), typed = kind && TYPES.map(t => t[1].map(s => pack(rgb(s[1]))));
-  // temperature: blended colors from a lookup table, half-degree steps
-  const lut = P.smooth && Uint32Array.from({length: 400}, (_, i) => {
-    const t = i/2 - 60; let k = th.findLastIndex(x => x <= t); k = Math.max(0, Math.min(k, th.length-2));
-    const f = Math.min(1, Math.max(0, (t-th[k])/(th[k+1]-th[k]))); return pack(col[k].map((c, q) => Math.round(c+(col[k+1][q]-c)*f)));
-  });
-  for (let y = 0; y < H; y++) {
-    const j = Math.min(g.ny-2, y/up|0), fy = y/up - j, r0 = j*g.nx, r1 = r0+g.nx;
-    for (let x = 0; x < W; x++) {
-      const i = Math.min(g.nx-2, x/up|0), fx = x/up - i;
-      const v = (vals[r0+i]*(1-fx)+vals[r0+i+1]*fx)*(1-fy)+(vals[r1+i]*(1-fx)+vals[r1+i+1]*fx)*fy;
-      if (lut) { if (v === v) px[y*W+x] = lut[Math.max(0, Math.min(399, Math.round((v+60)*2)))]; }
-      else if (kind) {
-        if (v >= STEP[0]) { let k = 0; while (k+1 < STEP.length && v >= STEP[k+1]) k++; px[y*W+x] = typed[kind[(fy < .5 ? r0 : r1) + i + (fx < .5 ? 0 : 1)]][k]; }
-      }
-      else if (v >= th[0]) { let k = 0; while (k+1 < th.length && v >= th[k+1]) k++; px[y*W+x] = solid[k]; }
+const pack = c => (255<<24 | c[2]<<16 | c[1]<<8 | c[0]) >>> 0;
+/* Enlarge a grid with cubic (Catmull-Rom) curves. Passes through the model's own values,
+   and is held between neighbors so it cannot invent higher peaks or negative precip. */
+function enlarge(src, nx, ny, up) {
+  const W = (nx-1)*up+1, H = (ny-1)*up+1, tmp = new Float32Array(W*ny), out = new Float32Array(W*H);
+  const wt = Array.from({length: up}, (_, k) => { const t = k/up, t2 = t*t, t3 = t2*t; return [-.5*t+t2-.5*t3, 1-2.5*t2+1.5*t3, .5*t+2*t2-1.5*t3, .5*t3-.5*t2]; });
+  const pass = (inp, dst, n, lines, si, sl, di, dl) => {
+    for (let l = 0; l < lines; l++) for (let i = 0, base = l*sl, o = l*dl; i < n-1; i++) {
+      const p = base+i*si, b = inp[p], c = inp[p+si], a = i ? inp[p-si] : b, d = i < n-2 ? inp[p+2*si] : c;
+      const lo = b < c ? b : c, hi = b < c ? c : b;
+      for (let k = 0; k < up; k++, o += di) { const w = wt[k], v = a*w[0]+b*w[1]+c*w[2]+d*w[3]; dst[o] = v < lo ? lo : v > hi ? hi : v; }
+      if (i === n-2) dst[o] = c;
+    }
+  };
+  pass(src, tmp, nx, ny, 1, nx, 1, W); pass(tmp, out, ny, W, W, 1, W, 1);
+  return out;
+}
+/* Yes/no flags have stair-step borders; averaging with neighbors (1-2-1) rounds them by under one grid cell. */
+function soften(f, nx, ny) {
+  const t = new Float32Array(f.length), o = new Float32Array(f.length);
+  for (let j = 0, p = 0; j < ny; j++) for (let i = 0; i < nx; i++, p++) t[p] = (f[i ? p-1 : p] + 2*f[p] + f[i < nx-1 ? p+1 : p]) / 4;
+  for (let j = 0, p = 0; j < ny; j++) for (let i = 0; i < nx; i++, p++) o[p] = (t[j ? p-nx : p] + 2*t[p] + t[j < ny-1 ? p+nx : p]) / 4;
+  return o;
+}
+let scene = null, fine = 0;
+function paint(vals, P, g, mix) {
+  const th = P.scale.map(s => s[0]), col = P.scale.map(s => rgb(s[1]));
+  scene = {g, P, th: P.types ? STEP : th, W: g.nx, H: g.ny, f: vals, mix,
+    solid: col.map(pack), typed: TYPES.map(t => t[1].map(s => pack(rgb(s[1])))),
+    // temperature: blended colors from a lookup table, half-degree steps
+    lut: P.smooth && Uint32Array.from({length: 400}, (_, i) => {
+      const t = i/2 - 60; let k = th.findLastIndex(x => x <= t); k = Math.max(0, Math.min(k, th.length-2));
+      const f = Math.min(1, Math.max(0, (t-th[k])/(th[k+1]-th[k]))); return pack(col[k].map((c, q) => Math.round(c+(col[k+1][q]-c)*f)));
+    })};
+  render(1.1e6); refine();
+}
+/* Quick pass first so scrubbing stays fluid, then full screen resolution once things settle. */
+function refine() { clearTimeout(fine); fine = setTimeout(() => { smooth(); render(6e6); }, 160); }
+function smooth() {
+  if (!scene || scene.smooth) return;
+  const {nx, ny} = scene.g, up = nx > 350 ? 2 : nx > 200 ? 3 : 5, E = f => enlarge(f, nx, ny, up);
+  Object.assign(scene, {smooth: true, W: (nx-1)*up+1, H: (ny-1)*up+1, f: E(scene.f), mix: scene.mix && scene.mix.map((f, i) => E(i ? soften(f, nx, ny) : f))});
+}
+/* Draw only the visible part of the map, pixel for pixel. */
+function render(maxPixels) {
+  if (!scene) return;
+  const {g, P, th, W, H, f, mix, solid, typed, lut} = scene, z = map.getZoom(), [w,e,s,n] = g.bounds;
+  const nw = map.project([n,w], z), se = map.project([s,e], z), view = map.getPixelBounds(), size = map.getSize(), pad = .15;
+  const x0 = Math.floor(Math.max(nw.x, view.min.x-size.x*pad)), x1 = Math.ceil(Math.min(se.x, view.max.x+size.x*pad));
+  const y0 = Math.floor(Math.max(nw.y, view.min.y-size.y*pad)), y1 = Math.ceil(Math.min(se.y, view.max.y+size.y*pad));
+  if (x1 <= x0 || y1 <= y0) { cv.width = 0; return; }
+  const q = Math.min(devicePixelRatio || 1, Math.sqrt(maxPixels/((x1-x0)*(y1-y0)))), cw = Math.max(1, Math.round((x1-x0)*q)), ch = Math.max(1, Math.round((y1-y0)*q));
+  cv.width = cw; cv.height = ch; cv.style.width = x1-x0+"px"; cv.style.height = y1-y0+"px";
+  cv._z = z; cv._nw = map.unproject([x0,y0], z);
+  L.DomUtil.setPosition(cv, L.point(x0,y0).subtract(map.getPixelOrigin()));
+  const img = ctx.createImageData(cw, ch), px = new Uint32Array(img.data.buffer);
+  const I = new Int32Array(cw), FX = new Float32Array(cw);
+  for (let x = 0; x < cw; x++) { const u = Math.max(0, Math.min(W-1.001, (x0+(x+.5)/cw*(x1-x0)-nw.x)/(se.x-nw.x)*(W-1))); I[x] = u|0; FX[x] = u-I[x]; }
+  const t0 = th[0], top = th.length;
+  for (let y = 0; y < ch; y++) {
+    const u = Math.max(0, Math.min(H-1.001, (y0+(y+.5)/ch*(y1-y0)-nw.y)/(se.y-nw.y)*(H-1))), j = u|0, b = u-j, r = j*W, o = y*cw;
+    for (let x = 0; x < cw; x++) {
+      const p = r+I[x], a = FX[x], w00 = (1-a)*(1-b), w01 = a*(1-b), w10 = (1-a)*b, w11 = a*b;
+      const v = f[p]*w00+f[p+1]*w01+f[p+W]*w10+f[p+W+1]*w11;
+      if (lut) { if (v === v) px[o+x] = lut[Math.max(0, Math.min(399, Math.round((v+60)*2)))]; continue; }
+      if (!(v >= t0)) continue;
+      let k = 0; while (k+1 < top && v >= th[k+1]) k++;
+      if (!mix) { px[o+x] = solid[k]; continue; }
+      const at = m => m[p]*w00+m[p+1]*w01+m[p+W]*w10+m[p+W+1]*w11, snow = at(mix[0])/v, fz = at(mix[1]), sl = at(mix[2]);
+      px[o+x] = typed[snow < .75 && fz+sl >= .45 ? (fz >= sl ? 3 : 2) : snow >= .5 ? 1 : 0][k];
     }
   }
   ctx.putImageData(img, 0, 0);
-  const [w, e, s, n] = g.bounds, bb = [[s,w],[n,e]];
-  if (!overlay) overlay = L.svgOverlay(cv, bb, {pane: "wx", opacity: $("opacity").value/100}).addTo(map); // accepts any element
 }
+cv.className = "leaflet-zoom-animated"; cv.style.opacity = .82; map.getPane("wx").append(cv);
+// keep the last drawing stretched in place while zooming, then redraw it sharp
+map.on("zoomanim", ev => { if (cv._nw) L.DomUtil.setTransform(cv, map._latLngToNewLayerPoint(cv._nw, ev.zoom, ev.center), map.getZoomScale(ev.zoom, cv._z)); });
+map.on("zoom", () => { if (cv._nw) L.DomUtil.setTransform(cv, map.latLngToLayerPoint(cv._nw), map.getZoomScale(map.getZoom(), cv._z)); });
+map.on("moveend resize", () => { render(1.1e6); refine(); });
 function drawPressure(F) {
   iso.clearLayers();
   if (!F) return;
@@ -260,7 +314,7 @@ function legend(P, r) {
 }
 async function show() {
   const id = ++shown, P = PRODUCTS[S.prod], m = M.models[S.model], t = valid(S.run, S.h);
-  $("t1").textContent = `${m.label} ${runName(S.run)}, ${P.name}`;
+  $("t1").textContent = `${m.label}${run().res ? ` ${run().res}` : ""} ${runName(S.run)}, ${P.name}`;
   $("t2").textContent = `Valid ${fmt(t, {weekday:"short",month:"short",day:"numeric",hour:"numeric",timeZoneName:"short"})} (hour ${S.h})`;
   for (const b of $("strip").querySelectorAll("button")) {
     const on = +b.dataset.h === S.h; b.classList.toggle("on", on); b.toggleAttribute("aria-current", on);
@@ -273,8 +327,8 @@ async function show() {
   try {
     const v = await values(S.prod, S.h);
     if (id !== shown) return;
-    if (!v) { say("24-hour totals start at forecast hour 24. Pick a later time below."); if (overlay) ctx.clearRect(0,0,cv.width,cv.height); drawPressure(null); legend(P, 24); return; }
-    say(""); paint(v.out, P, m.grid, v.kind); drawPressure(P.lines && v.F); legend(P, v.hours);
+    if (!v) { say("24-hour totals start at forecast hour 24. Pick a later time below."); scene = null; clearTimeout(fine); cv.width = 0; drawPressure(null); legend(P, 24); return; }
+    say(""); paint(v.out, P, m.grid, v.mix); drawPressure(P.lines && v.F); legend(P, v.hours);
     if (popup) readout(popup.getLatLng()).then(h => h && id === shown && popup?.setContent(h));
   } catch (e) { if (id === shown) say(`Could not load this map (${e.message}). Check your connection, or reload the page if it has been open a long time.`); }
 }
@@ -301,7 +355,7 @@ $("slider").oninput = async e => {
 };
 $("older").onclick = () => shiftRun(1); $("newer").onclick = () => shiftRun(-1);
 $("run").onchange = e => change(S.model, e.target.value);
-$("opacity").oninput = e => overlay?.setOpacity(e.target.value/100);
+$("opacity").oninput = e => cv.style.opacity = e.target.value/100;
 addEventListener("keydown", e => {
   if ((/INPUT|SELECT/.test(e.target.tagName) && e.target.id !== "slider") || e.metaKey || e.ctrlKey || e.altKey) return;
   const f = {ArrowLeft: () => { stop(); shiftHour(-1); }, ArrowRight: () => { stop(); shiftHour(1); }, ArrowUp: () => shiftRun(-1), ArrowDown: () => shiftRun(1), " ": play}[e.key];

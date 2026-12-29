@@ -43,8 +43,15 @@ def ecmwf_path(t, h):
     return f"{d}/{c}z/ifs/0p25/oper/{d}{c}0000-{h}h-oper-fc.grib2"
 
 
+def ecmwf_fine_path(t, h):
+    # 0.1 degree, published about 2 hours after 0.25; surface fields have their own file
+    d, c = ymdh(t)
+    return f"{d}/{c}z/ifs/0p1/oper/{d}{c}0000-{h}h-oper-fc-sfc.grib2"
+
+
 # snow:  "total" = the model reports run-total snow liquid directly
 #        "csnow" = precip in each step x fraction of the step flagged as snow
+# fine_path: optional higher-resolution files; a run is switched over once all are published
 # keep:  number of runs stored on the site (runs are every 6 hours)
 # dx:    output grid spacing in degrees of longitude
 MODELS = {
@@ -55,9 +62,9 @@ MODELS = {
                "https://nomads.ncep.noaa.gov/pub/data/nccf/com/gfs/prod"],
         msl="PRMSL", snow="csnow"),
     "ecmwf": dict(
-        label="ECMWF", detail="0.25°, to 15 days", index="json", dx=0.125, keep=8,
+        label="ECMWF", detail="0.1° (newest run may be 0.25°), to 15 days", index="json", dx=0.07, keep=8,
         hours=lambda c: steps((0, 144, 3), (150, 360, 6)) if c in (0, 12) else steps((0, 144, 3)),
-        path=ecmwf_path,
+        path=ecmwf_path, res="0.25°", fine_path=ecmwf_fine_path, fine_res="0.1°",
         bases=["https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com",
                "https://data.ecmwf.int/forecasts"],
         msl="msl", snow="total", snow_name="sf"),
