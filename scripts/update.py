@@ -1,7 +1,7 @@
 """Download new model runs and write compact grids for the web page.
 
-For each forecast hour this stores four fields (sea level pressure, 2 m
-temperature, run-total precip, run-total snow liquid). The page derives every
+For each forecast hour this stores five fields (sea level pressure, 2 m
+temperature, run-total precip, run-total snow liquid, freezing rain/sleet flag). The page derives every
 product from those, e.g. 24 h snow = (total now - total 24 h ago) x 10.
 
 Usage: python scripts/update.py [--models gfs,hrrr] [--max-hour 24] [--runs 2]
@@ -24,7 +24,9 @@ from models import MAX_MB, MODELS, REGION
 
 DATA = Path(__file__).resolve().parent.parent / "site" / "data"
 # name: (scale, offset); stored = round((value - offset) / scale) as int16
-PACK = {"msl": (0.2, 1000.0), "t2m": (0.2, 0.0), "pcp": (0.1, 0.0), "snw": (0.1, 0.0)}
+PACK = {"msl": (0.2, 1000.0), "t2m": (0.2, 0.0), "pcp": (0.1, 0.0), "snw": (0.1, 0.0), "ice": (1, 0)}
+# ice: precip type flag at this hour: 0 none, 1 freezing rain, 2 sleet
+FORMAT = "2"  # change when the file layout changes; stored runs are then downloaded again
 NODATA = -32768
 
 http = requests.Session()
@@ -111,6 +113,7 @@ def choose(name, recs, h):
         if h:
             want["pcp"] = need(pick(recs, "tp"), "tp")
             want["snw"] = need(pick(recs, m["snow_name"]), m["snow_name"])
+            want["ptype"] = pick(recs, "ptype")
         return want
     want = {"msl": need(pick(recs, m["msl"], "mean sea level"), m["msl"]),
             "t2m": need(pick(recs, "TMP", "2 m above ground"), "2 m TMP")}
@@ -119,6 +122,8 @@ def choose(name, recs, h):
         want["pcp"] = need(pick(recs, "APCP", "surface", total), f"APCP 0-{h} h")
         if m["snow"] == "total":
             want["snw"] = need(pick(recs, m["snow_name"], "surface", total), f"{m['snow_name']} 0-{h} h")
+        want["frzr"] = pick(recs, "CFRZR", "surface", None)
+        want["sleet"] = pick(recs, "CICEP", "surface", None)
     if m["snow"] == "csnow":
         want["csnow"] = pick(recs, "CSNOW", "surface", None)
         if want["csnow"] is None:
@@ -202,8 +207,10 @@ def decode(buf):
         ec.codes_release(gid)
 
 
-def to_grid(buf, grid):
+def to_grid(buf, grid, convert=None):
     v, g, units = decode(buf)
+    if convert:
+        v = convert(v)
     ij = grid.indices(g)
     # crop first: 3 km fields cover the whole US
     lo = np.floor(ij.min(axis=(1, 2))).astype(int)
@@ -276,10 +283,23 @@ def load_hour(name, run, h, grid):
     url, recs = get_index(name, run, h)
     want = choose(name, recs, h)
     out = {}
+    flags = {}
     for k, rec in want.items():
+        if k in ("ptype", "frzr", "sleet"):
+            if rec is None:  # the map still works, icy precip just shows as rain or snow
+                print(f"    {name} hour {h}: no {k} field")
+                continue
+            buf = fetch_field(url, rec)
+            if k == "ptype":  # WMO codes: 3 freezing rain, 12 freezing drizzle, 8 ice pellets
+                flags["frzr"] = to_grid(buf, grid, lambda v: np.isin(np.round(v), (3, 12)) * 1.0)[0]
+                flags["sleet"] = to_grid(buf, grid, lambda v: (np.round(v) == 8) * 1.0)[0]
+            else:
+                flags[k] = to_grid(buf, grid, np.nan_to_num)[0]
+            continue
         v, units = to_grid(fetch_field(url, rec), grid)
         out[k] = v / 100 if k == "msl" else v - 273.15 if k == "t2m" else v if k == "csnow" else to_mm(v, units, name)
     zero = np.zeros((grid.ny, grid.nx))
+    out["ice"] = np.where(flags.get("frzr", zero) >= 0.5, 1, np.where(flags.get("sleet", zero) >= 0.5, 2, 0))
     if h == 0:
         out["pcp"] = out["snw"] = zero
         out.setdefault("csnow", zero)
@@ -369,6 +389,12 @@ def main():
     names = args.models.split(",")
     grids = {n: Grid(m["dx"]) for n, m in MODELS.items()}
     new, failed = 0, []
+    mark = DATA / "format.txt"
+    if DATA.exists() and (not mark.exists() or mark.read_text() != FORMAT):
+        print("stored files use an older layout: downloading all runs again")
+        shutil.rmtree(DATA)
+    DATA.mkdir(parents=True, exist_ok=True)
+    mark.write_text(FORMAT)
     # newest run of every model first, then work backwards through older runs
     for back in range(max(MODELS[n]["keep"] for n in names) + 1):
         for n in names:

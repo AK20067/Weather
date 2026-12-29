@@ -22,10 +22,12 @@ The first run downloads several past runs of every model. It stops at 40 minutes
 
 | Product | Method |
 |---|---|
-| MSLP & precip | Pressure lines every 2 hPa; precip since the previous available hour (1 h for HRRR/RRFS, 3 or 6 h for GFS/ECMWF) |
+| MSLP & precip | Pressure lines every 2 hPa, colored by type: rain, snow, sleet, freezing rain; precip since the previous available hour (1 h for HRRR/RRFS, 3 or 6 h for GFS/ECMWF) |
 | 24 h precip / snow | Run total now minus run total 24 h earlier |
 | Total precip | Run total from the model |
 | Snow, 10:1 | Liquid-equivalent snow x 10 |
+
+Precip type: snow where at least half the liquid in the step fell as snow, otherwise rain. Sleet and freezing rain come from the model's own flags at the start or end of the step, so with 3 and 6 h steps brief icing in between can be missed.
 
 Snow liquid source: ECMWF `sf`, HRRR accumulated `WEASD`, RRFS `TSNOWP`. GFS has no snow total, so each step's precip is multiplied by the share of the step flagged as snow (average of the snow flag at its start and end). GFS snow is therefore the roughest of the four, mainly near the rain/snow line.
 
