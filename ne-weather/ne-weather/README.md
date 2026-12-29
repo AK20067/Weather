@@ -1,0 +1,41 @@
+# Northeast model maps
+
+Interactive maps of GFS, ECMWF, HRRR and RRFS forecasts, updated hourly by GitHub Actions and hosted on GitHub Pages.
+
+## Setup
+
+1. Create a new **public** repository on GitHub. Leave it empty. (Public repositories get free Actions minutes.)
+2. In the repository: **Settings > Pages > Source: GitHub Actions**. Do this before uploading, or the first deploy fails.
+3. **Add file > Upload files**. Drag in everything from the unzipped folder and commit to `main`.
+4. Check that `.github/workflows/update.yml` arrived. Computers hide folders starting with a dot, so it is easy to miss. If it is missing: **Add file > Create new file**, type `.github/workflows/update.yml` as the name, and paste in the contents of `update-workflow-copy.txt`.
+5. Open the **Actions** tab and watch "Update weather maps". When it finishes, the site address is shown on the run's page and under Settings > Pages.
+
+The first run downloads several past runs of every model. It stops at 40 minutes and continues in the next hourly update if needed.
+
+## Using the page
+
+- Arrow left/right: forecast hour. Arrow up/down: newer/older run at the same valid time. Space: play.
+- Click the map for values at a point.
+- The address bar always links to the current map.
+
+## How each product is made
+
+| Product | Method |
+|---|---|
+| MSLP & precip | Pressure lines every 2 hPa; precip since the previous available hour (1 h for HRRR/RRFS, 3 or 6 h for GFS/ECMWF) |
+| 24 h precip / snow | Run total now minus run total 24 h earlier |
+| Total precip | Run total from the model |
+| Snow, 10:1 | Liquid-equivalent snow x 10 |
+
+Snow liquid source: ECMWF `sf`, HRRR accumulated `WEASD`, RRFS `TSNOWP`. GFS has no snow total, so each step's precip is multiplied by the share of the step flagged as snow (average of the snow flag at its start and end). GFS snow is therefore the roughest of the four, mainly near the rain/snow line.
+
+## Changing things
+
+`scripts/models.py`: map area, number of stored runs, forecast hours. `site/app.js` (top): colors, products, cities.
+
+Run locally: `pip install -r requirements.txt`, `python scripts/update.py --models gfs --runs 1 --max-hour 48`, then `python -m http.server -d site` and open http://localhost:8000.
+
+## If it stops updating
+
+- GitHub turns off scheduled workflows in public repositories after 60 days without repository activity. Re-enable it in the Actions tab.
+- A model provider may have renamed files or fields. The "Download new model data" log says which model failed and why; the other models keep working.
