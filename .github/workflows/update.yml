@@ -1,7 +1,7 @@
 name: Update weather maps
 on:
   schedule:
-    - cron: "25 * * * *"   # hourly, at 25 past
+    - cron: "7,37 * * * *"
   workflow_dispatch:
   push:
     branches: [main]
