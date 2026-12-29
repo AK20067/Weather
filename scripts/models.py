@@ -49,10 +49,24 @@ def ecmwf_fine_path(t, h):
     return f"{d}/{c}z/ifs/0p1/oper/{d}{c}0000-{h}h-oper-fc-sfc.grib2"
 
 
+def rrfs_upper_path(t, h):
+    # pressure levels (850 mb) are in a different file from the surface fields
+    d, c = ymdh(t)
+    return f"rrfs.{d}/{c}/rrfs.t{c}z.prslev.3km.f{h:03d}.conus.grib2"
+
+
+def cmc_path(t, h, var):
+    # Canada's GDPS publishes one small file per field
+    d, c = ymdh(t)
+    return f"{d}/WXO-DD/model_gdps/15km/{c}/{h:03d}/{d}T{c}Z_MSC_GDPS_{var}_LatLon0.15_PT{h:03d}H.grib2"
+
+
 # snow:  "total" = the model reports run-total snow liquid directly
 #        "csnow" = precip in each step x fraction of the step flagged as snow
 # fine_path: optional higher-resolution files; a run is switched over once all are published
-# keep:  number of runs stored on the site (runs are every 6 hours)
+# every: hours between runs (default 6); delay: hours after the run time before it is complete
+# upper_path: file holding 850 mb fields, if different
+# keep:  number of runs stored on the site
 # dx:    output grid spacing in degrees of longitude
 MODELS = {
     "gfs": dict(
@@ -68,6 +82,10 @@ MODELS = {
         bases=["https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com",
                "https://data.ecmwf.int/forecasts"],
         msl="msl", snow="total", snow_name="sf"),
+    "cmc": dict(
+        label="CMC", detail="GDPS, 15 km, to 10 days", index="files", dx=0.1, keep=4, every=12, delay=5.25,
+        hours=lambda c: steps((0, 240, 3)), path=cmc_path,
+        bases=["https://dd.weather.gc.ca", "https://dd.meteo.gc.ca"], snow="total"),
     "hrrr": dict(
         label="HRRR", detail="3 km, to 48 hours", index="idx", dx=0.035, keep=6,
         hours=lambda c: steps((0, 48, 1)), path=hrrr_path,
@@ -76,7 +94,7 @@ MODELS = {
         msl="MSLMA", snow="total", snow_name="WEASD"),
     "rrfs": dict(
         label="RRFS", detail="3 km, to 84 hours", index="idx", dx=0.035, keep=4,
-        hours=lambda c: steps((0, 84, 1)), path=rrfs_path,
+        hours=lambda c: steps((0, 84, 1)), path=rrfs_path, upper_path=rrfs_upper_path,
         bases=["https://noaa-rrfs-ops-pds.s3.amazonaws.com",
                "https://nomads.ncep.noaa.gov/pub/data/nccf/com/rrfs/prod"],
         msl="MSLET", snow="total", snow_name="TSNOWP"),

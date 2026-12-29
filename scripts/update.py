@@ -1,7 +1,10 @@
 """Download new model runs and write compact grids for the web page.
 
-For each forecast hour this stores five fields (sea level pressure, 2 m
-temperature, run-total precip, run-total snow liquid, freezing rain/sleet flag). The page derives every
+For each forecast hour this stores two files:
+  HHH.bin  sea level pressure, 2 m temperature, run-total precip, run-total snow
+           liquid, freezing rain/sleet flag
+  HHH.wnd  10 m wind, and at 850 mb: wind, temperature, temperature advection and
+           frontogenesis (coarser grid; loaded by the page only when needed) The page derives every
 product from those, e.g. 24 h snow = (total now - total 24 h ago) x 10.
 
 Usage: python scripts/update.py [--models gfs,hrrr] [--max-hour 24] [--runs 2]
@@ -24,9 +27,11 @@ from models import MAX_MB, MODELS, REGION
 
 DATA = Path(__file__).resolve().parent.parent / "site" / "data"
 # name: (scale, offset); stored = round((value - offset) / scale) as int16
-PACK = {"msl": (0.2, 1000.0), "t2m": (0.2, 0.0), "pcp": (0.1, 0.0), "snw": (0.1, 0.0), "ice": (1, 0)}
+PACK = {"msl": (0.2, 1000.0), "t2m": (0.2, 0.0), "pcp": (0.04, 0.0), "snw": (0.04, 0.0), "ice": (1, 0)}
 # ice: precip type flag at this hour: 0 none, 1 freezing rain, 2 sleet
-FORMAT = "2"  # change when the file layout changes; stored runs are then downloaded again
+WIND = {"u10": (0.1, 0.0), "v10": (0.1, 0.0), "u85": (0.5, 0.0), "v85": (0.5, 0.0),
+        "t85": (0.2, 0.0), "adv": (0.02, 0.0), "fgn": (0.1, 0.0)}
+FORMAT = "3"  # change when the file layout changes; stored runs are then downloaded again
 NODATA = -32768
 
 http = requests.Session()
@@ -67,9 +72,9 @@ def parse_json_index(text):
     out = []
     for line in filter(None, text.splitlines()):
         j = json.loads(line)
-        if j.get("levtype") == "sfc":
+        if j.get("levtype") == "sfc" or (j.get("levtype") == "pl" and str(j.get("levelist")) == "850"):
             out.append(dict(var=j["param"], start=j["_offset"], end=j["_offset"] + j["_length"] - 1,
-                            level="", span=None))
+                            level="850 mb" if j["levtype"] == "pl" else "", span=None))
     return out
 
 
@@ -220,9 +225,53 @@ def to_grid(buf, grid, convert=None):
     return out, units
 
 
+def to_earth(u, v, buf, grid):
+    """HRRR/RRFS winds point along the model grid, which is tilted from true north in the
+    Northeast by about 15 degrees. Turn them to true east/north when the file says so."""
+    gid = ec.codes_new_from_message(buf)
+    try:
+        if ec.codes_get(gid, "gridType") != "lambert" or not ec.codes_get(gid, "uvRelativeToGrid"):
+            return u, v
+        cone, lov = np.sin(np.radians(ec.codes_get(gid, "Latin1InDegrees"))), ec.codes_get(gid, "LoVInDegrees")
+    finally:
+        ec.codes_release(gid)
+    a = np.radians(cone * ((grid.lon[None, :] - lov + 180) % 360 - 180))
+    return np.cos(a) * u + np.sin(a) * v, -np.sin(a) * u + np.cos(a) * v
+
+
+def front_fields(w, grid):
+    """850 mb temperature advection (deg C per hour) and Petterssen frontogenesis
+    (deg C per 100 km per 3 h). All models are smoothed to the same ~25 km scale first,
+    otherwise the 3 km models show mostly noise."""
+    sm = lambda f: gaussian_filter(np.nan_to_num(f), 0.25 / grid.dx, mode="nearest")
+    t, u, v = sm(w["t85"]), sm(w["u85"]), sm(w["v85"])
+    R = 6371229.0
+    y, lon, cos = R * np.radians(grid.lat), np.radians(grid.lon), np.cos(np.radians(grid.lat))[:, None]
+    ddx = lambda f: np.gradient(f, lon, axis=1) / (R * cos)
+    ddy = lambda f: np.gradient(f, y, axis=0)
+    adv = -(u * ddx(t) + v * ddy(t)) * 3600
+    th = (t + 273.15) * (1000 / 850) ** 0.2857
+    tx, ty = ddx(th), ddy(th)
+    mag = np.maximum(np.hypot(tx, ty), 1e-9)
+    f = -(tx * (ddx(u) * tx + ddx(v) * ty) + ty * (ddy(u) * tx + ddy(v) * ty)) / mag
+    return dict(t85=t, u85=u, v85=v, adv=adv, fgn=f * 1e5 * 10800)
+
+
+def contour(f, grid, levels):
+    cg, out = contourpy.contour_generator(grid.lon, grid.lat, f), []
+    for lev in levels:
+        for ln in cg.lines(lev):
+            if len(ln) > 7:
+                pts = np.vstack([ln[:-1:2], ln[-1:]])
+                out.append([lev, np.round(pts, 2).ravel().tolist()])
+    return out
+
+
 def to_mm(v, units, name):
     """ECMWF accumulations are in metres of water. NCEP's are kg/m2 (= mm), per its
     published inventories; ecCodes may not know NCEP's local fields, so don't ask it."""
+    if MODELS[name]["index"] == "files" and units == "m":
+        v = v * 1000.0
     if MODELS[name]["index"] == "json":
         if units == "m" or units.startswith("m of water"):
             v = v * 1000.0
@@ -254,13 +303,21 @@ def pressure_shapes(msl, grid):
 
 # ---------- frame files ----------
 
-def write_frame(path, h, fields, grid):
-    lines, centers = pressure_shapes(fields["msl"], grid)
-    head = json.dumps(dict(h=h, fields=[[k, *PACK[k]] for k in PACK], lines=lines, centers=centers),
-                      separators=(",", ":")).encode()
+def write_hour(folder, h, f, grid, wgrid):
+    """Wind file first: the page treats an hour as available once its .bin exists."""
+    if f.get("wind"):
+        w = {**f["wind"], **front_fields(f["wind"], wgrid)}
+        pack(folder / f"{h:03d}.wnd", dict(
+            h=h, fronts=contour(w["fgn"], wgrid, (1, 2, 4, 8, 16, 32)), zero=contour(w["t85"], wgrid, (0,))), WIND, w, wgrid)
+    lines, centers = pressure_shapes(f["msl"], grid)
+    pack(folder / f"{h:03d}.bin", dict(h=h, lines=lines, centers=centers), PACK, f, grid)
+
+
+def pack(path, head, spec, fields, grid):
+    head = json.dumps({**head, "fields": [[k, *spec[k]] for k in spec]}, separators=(",", ":")).encode()
     head += b" " * (len(head) % 2)
     planes = []
-    for k, (scale, off) in PACK.items():
+    for k, (scale, off) in spec.items():
         q = np.where(np.isfinite(fields[k]), np.clip(np.round((fields[k] - off) / scale), -32000, 32000), NODATA)
         q = q.astype("<i2")
         # store differences along each row: compresses far better
@@ -279,7 +336,71 @@ def read_plane(path, name, grid):
     return np.cumsum(d, axis=1, dtype="<i2") * PACK[name][0] + PACK[name][1]
 
 
-def load_hour(name, run, h, grid, path="path"):
+def fetch_whole(name, path):
+    for base in bases_for(name):
+        try:
+            r = http.get(f"{base}/{path}", timeout=120)
+        except requests.RequestException as e:
+            print(f"    {name}: {base} unreachable ({type(e).__name__})")
+            continue
+        if r.status_code == 200:
+            return r.content
+        if r.status_code not in (403, 404):
+            print(f"    {name}: HTTP {r.status_code} for {path}")
+    raise NotReady
+
+
+def load_cmc(name, run, h, grid, wgrid):
+    get = lambda var, g=grid: to_grid(fetch_whole(name, MODELS[name]["path"](run, h, var)), g)
+    zero = np.zeros((grid.ny, grid.nx))
+    out = dict(msl=get("Pressure_MSL")[0] / 100, t2m=get("AirTemp_AGL-2m")[0] - 273.15,
+               pcp=zero, snw=zero, frz=zero, slt=zero, ice=zero)
+    if h:
+        for k, var in dict(pcp="Precip", snw="Snow", frz="FreezingRain", slt="IcePellets").items():
+            out[k] = to_mm(*get(f"{var}-Accum_Sfc"), name)
+    try:
+        w = {k: get(var, wgrid)[0] for k, var in dict(
+            u10="WindU_AGL-10m", v10="WindV_AGL-10m", u85="WindU_IsbL-0850", v85="WindV_IsbL-0850",
+            t85="AirTemp_IsbL-0850").items()}
+        w["t85"] = w["t85"] - 273.15
+        out["wind"] = w
+    except NotReady:
+        print(f"    {name} hour {h}: wind files missing")
+    return out
+
+
+def load_wind(name, run, h, wgrid, url, recs, path):
+    """10 m and 850 mb wind, 850 mb temperature. Returns None if they are not published."""
+    m, js = MODELS[name], MODELS[name]["index"] == "json"
+    if "upper_path" in m or path == "fine_path":  # 850 mb is in another file
+        try:
+            uurl, urecs = get_index(name, run, h, "upper_path" if "upper_path" in m else "path")
+        except NotReady:
+            if datetime.now(timezone.utc) - run < timedelta(hours=9):
+                raise  # probably still being published
+            uurl, urecs = url, []
+    else:
+        uurl, urecs = url, recs
+    ten, up = ("", "850 mb") if js else ("10 m above ground", "850 mb")
+    want = dict(u10=(url, recs, "10u" if js else "UGRD", ten), v10=(url, recs, "10v" if js else "VGRD", ten),
+                u85=(uurl, urecs, "u" if js else "UGRD", up), v85=(uurl, urecs, "v" if js else "VGRD", up),
+                t85=(uurl, urecs, "t" if js else "TMP", up))
+    got = {k: (u, pick(r, var, lev)) for k, (u, r, var, lev) in want.items()}
+    missing = [k for k, (_, rec) in got.items() if rec is None]
+    if missing or got["u10"][1]["start"] == got["v10"][1]["start"]:
+        print(f"    {name} hour {h}: wind map skipped, no {missing or 'separate u/v records'}")
+        return None
+    w = {}
+    for a, b in (("u10", "v10"), ("u85", "v85")):
+        bu, bv = fetch_field(*got[a]), fetch_field(*got[b])
+        w[a], w[b] = to_earth(to_grid(bu, wgrid)[0], to_grid(bv, wgrid)[0], bu, wgrid)
+    w["t85"] = to_grid(fetch_field(*got["t85"]), wgrid)[0] - 273.15
+    return w
+
+
+def load_hour(name, run, h, grid, path="path", wgrid=None):
+    if MODELS[name]["index"] == "files":
+        return load_cmc(name, run, h, grid, wgrid or grid)
     url, recs = get_index(name, run, h, path)
     want = choose(name, recs, h)
     out = {}
@@ -300,13 +421,15 @@ def load_hour(name, run, h, grid, path="path"):
         out[k] = v / 100 if k == "msl" else v - 273.15 if k == "t2m" else v if k == "csnow" else to_mm(v, units, name)
     zero = np.zeros((grid.ny, grid.nx))
     out["ice"] = np.where(flags.get("frzr", zero) >= 0.5, 1, np.where(flags.get("sleet", zero) >= 0.5, 2, 0))
+    if wgrid is not None:
+        out["wind"] = load_wind(name, run, h, wgrid, url, recs, path)
     if h == 0:
         out["pcp"] = out["snw"] = zero
         out.setdefault("csnow", zero)
     return out
 
 
-def upgrade_run(name, run, grid, args, deadline):
+def upgrade_run(name, run, grid, wgrid, args, deadline):
     """Switch a run to the higher-resolution files once all of them are published.
     Built in a side folder and swapped in whole, so a run never mixes resolutions.
     Returns the number of new frames, or None if the normal files should be used."""
@@ -329,11 +452,11 @@ def upgrade_run(name, run, grid, args, deadline):
                 if time.time() > deadline:
                     print(f"  {name} {rid}: no time left for {m['fine_res']}, will retry next time")
                     return None
-                jobs = [(h, pool.submit(load_hour, name, run, h, grid, "fine_path")) for h in hours[k:k + 4]]
+                jobs = [(h, pool.submit(load_hour, name, run, h, grid, "fine_path", wgrid)) for h in hours[k:k + 4]]
                 for h, job in jobs:
                     f = job.result()
                     f["snw"] = np.minimum(f["snw"], f["pcp"])
-                    write_frame(side / f"{h:03d}.bin", h, f, grid)
+                    write_hour(side, h, f, grid, wgrid)
         (side / "fine").write_text(m["fine_res"])
         shutil.rmtree(folder, ignore_errors=True)
         folder.parent.mkdir(parents=True, exist_ok=True)
@@ -347,7 +470,7 @@ def upgrade_run(name, run, grid, args, deadline):
     return len(hours)
 
 
-def update_run(name, run, grid, args, deadline):
+def update_run(name, run, grid, wgrid, args, deadline):
     """Fetch whatever hours of this run are missing. Returns number of new frames."""
     m = MODELS[name]
     rid = run.strftime("%Y%m%d%H")
@@ -357,7 +480,9 @@ def update_run(name, run, grid, args, deadline):
     todo = [h for h in hours if h not in have]
     if not todo:
         return 0
-    prev = None  # previous hour's fields, needed only for models without a snow total
+    prev = None  # previous hour's fields, needed for GFS snow and CMC precip type
+    if m["index"] == "files" and have:
+        prev = load_hour(name, run, hours[hours.index(todo[0]) - 1], grid)
     if m["snow"] == "csnow" and have:
         last = hours[hours.index(todo[0]) - 1]
         prev = dict(pcp=read_plane(folder / f"{last:03d}.bin", "pcp", grid),
@@ -369,7 +494,7 @@ def update_run(name, run, grid, args, deadline):
             if time.time() > deadline:
                 print(f"  {name} {rid}: time limit reached, will continue next time")
                 return new
-            jobs = [(h, pool.submit(load_hour, name, run, h, grid)) for h in todo[k:k + 6]]
+            jobs = [(h, pool.submit(load_hour, name, run, h, grid, "path", wgrid)) for h in todo[k:k + 6]]
             for h, job in jobs:
                 try:
                     f = job.result()
@@ -379,18 +504,26 @@ def update_run(name, run, grid, args, deadline):
                 if m["snow"] == "csnow" and h:
                     step = np.maximum(f["pcp"] - prev["pcp"], 0)
                     f["snw"] = prev["snw"] + step * np.clip((prev["csnow"] + f["csnow"]) / 2, 0, 1)
+                if m["index"] == "files" and h:  # icy where it makes up a quarter of the step's precip
+                    step = np.maximum(f["pcp"] - prev["pcp"], 0)
+                    icy = lambda k: (f[k] - prev[k] >= 0.1) & (f[k] - prev[k] >= 0.25 * step)
+                    f["ice"] = np.where(icy("frz"), 1, np.where(icy("slt"), 2, 0))
                 f["snw"] = np.minimum(f["snw"], f["pcp"])
                 folder.mkdir(parents=True, exist_ok=True)
-                write_frame(folder / f"{h:03d}.bin", h, f, grid)
+                write_hour(folder, h, f, grid, wgrid)
                 prev = f
                 new += 1
     print(f"  {name} {rid}: +{new} hours, complete")
     return new
 
 
+def stored_mb():
+    return sum(p.stat().st_size for p in DATA.rglob("*.*") if p.is_file()) / 1e6
+
+
 def trim():
     """Drop the oldest runs (always keeping each model's newest) to stay under MAX_MB."""
-    size = {d: sum(p.stat().st_size for p in d.glob("*.bin")) / 1e6 for d in DATA.glob("*/*") if d.is_dir()}
+    size = {d: sum(p.stat().st_size for p in d.glob("*.*")) / 1e6 for d in DATA.glob("*/*") if d.is_dir()}
     newest = {max(ds) for n in MODELS if (ds := [d for d in size if d.parent.name == n])}
     for d in sorted(size.keys() - newest, key=lambda d: d.name):
         if sum(size.values()) <= MAX_MB:
@@ -417,7 +550,7 @@ def check_layout():
     mark.write_text(json.dumps(want))
 
 
-def write_manifest(grids):
+def write_manifest(grids, wgrids):
     models = {}
     for name, m in MODELS.items():
         runs = []
@@ -427,7 +560,7 @@ def write_manifest(grids):
                 res = m.get("fine_res" if (d / "fine").exists() else "res", "")
                 runs.append(dict(id=d.name, hours=hrs, last=m["hours"](int(d.name[8:]))[-1], res=res))
         if runs:
-            models[name] = dict(label=m["label"], detail=m["detail"], grid=grids[name].meta(), runs=runs)
+            models[name] = dict(label=m["label"], detail=m["detail"], grid=grids[name].meta(), wgrid=wgrids[name].meta(), runs=runs)
     DATA.mkdir(parents=True, exist_ok=True)
     (DATA / "manifest.json").write_text(json.dumps(
         dict(updated=datetime.now(timezone.utc).isoformat(timespec="seconds"), models=models)))
@@ -444,9 +577,9 @@ def main():
     deadline = time.time() + args.minutes * 60
     now = (datetime.strptime(args.now, "%Y%m%d%H").replace(tzinfo=timezone.utc) if args.now
            else datetime.now(timezone.utc))
-    latest = now.replace(hour=now.hour // 6 * 6, minute=0, second=0, microsecond=0)
     names = args.models.split(",")
     grids = {n: Grid(m["dx"]) for n, m in MODELS.items()}
+    wgrids = {n: Grid(max(m["dx"], 0.07)) for n, m in MODELS.items()}
     new, failed = 0, []
     check_layout()
     # newest run of every model first, then work backwards through older runs
@@ -454,10 +587,15 @@ def main():
         for n in names:
             if back > MODELS[n]["keep"] or back >= args.runs or time.time() > deadline:
                 continue
-            run = latest - timedelta(hours=6 * back)
+            every = MODELS[n].get("every", 6)
+            run = now.replace(hour=now.hour // every * every, minute=0, second=0, microsecond=0) - timedelta(hours=every * back)
+            if now - run < timedelta(hours=MODELS[n].get("delay", 0)):
+                continue
+            if back and not (DATA / n / f"{run:%Y%m%d%H}").exists() and stored_mb() > MAX_MB * 0.85:
+                continue  # nearly full: do not fetch old runs that trim() would delete again
             try:
-                got = upgrade_run(n, run, grids[n], args, deadline) if "fine_path" in MODELS[n] else None
-                new += update_run(n, run, grids[n], args, deadline) if got is None else got
+                got = upgrade_run(n, run, grids[n], wgrids[n], args, deadline) if "fine_path" in MODELS[n] else None
+                new += update_run(n, run, grids[n], wgrids[n], args, deadline) if got is None else got
             except Exception as e:  # one broken model must not stop the others
                 failed.append(n)
                 print(f"  {n} {run:%Y%m%d%H}: FAILED: {type(e).__name__}: {e}")
@@ -465,8 +603,8 @@ def main():
         for d in sorted((DATA / n).glob("*"), reverse=True)[MODELS[n]["keep"]:]:
             shutil.rmtree(d)
     trim()
-    write_manifest(grids)
-    size = sum(p.stat().st_size for p in DATA.rglob("*.bin")) / 1e6
+    write_manifest(grids, wgrids)
+    size = stored_mb()
     print(f"{new} new hours, {size:.0f} MB stored" + (f"; problems with: {sorted(set(failed))}" if failed else ""))
     if out := os.environ.get("GITHUB_OUTPUT"):
         with open(out, "a") as f:
