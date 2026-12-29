@@ -45,6 +45,7 @@ jobs:
         if: steps.data.outputs.new != '0' || github.event_name != 'schedule'
         with:
           path: site
+      - run: sleep 30
       - uses: actions/deploy-pages@v5
         id: deploy
         if: steps.data.outputs.new != '0' || github.event_name != 'schedule'
