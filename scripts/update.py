@@ -36,7 +36,7 @@ NODATA = -32768
 
 http = requests.Session()
 http.mount("https://", HTTPAdapter(pool_maxsize=32, max_retries=Retry(
-    total=4, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504))))
+    total=1, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504))))
 
 
 class NotReady(Exception):
@@ -45,27 +45,54 @@ class NotReady(Exception):
 
 # ---------- finding and downloading single fields ----------
 
+resting = {}  # server -> time until which it is skipped after an error
+
+
 def bases_for(name):
+    """Servers to try, in order. Ones that just failed go last."""
     local = os.environ.get("WX_TEST_BASE")
-    return [f"{local}/{name}"] if local else MODELS[name]["bases"]
+    bases = [f"{b}/{name}" for b in local.split(",")] if local else MODELS[name]["bases"]
+    return sorted(bases, key=lambda b: resting.get(b, 0) > time.time())
+
+
+def rest(base, why):
+    if resting.get(base, 0) < time.time():
+        print(f"    {base.split('/')[2]} is busy or unreachable ({why}), using another server for 2 minutes")
+    resting[base] = time.time() + 120
+
+
+def download(name, path, ok, headers=None, timeout=120):
+    """Get a file (or part of one) from whichever server works. NotReady if none has it."""
+    for attempt in range(7):
+        trouble, absent = None, False
+        for base in bases_for(name):
+            try:
+                r = http.get(f"{base}/{path}", headers=headers, timeout=timeout)
+            except requests.RequestException as e:
+                trouble = type(e).__name__
+                rest(base, trouble)
+                continue
+            if r.status_code == ok:
+                return r
+            if r.status_code in (403, 404):
+                absent = True
+                continue
+            trouble = f"HTTP {r.status_code}"
+            rest(base, trouble)
+        # one server saying "no such file" is enough after a second look at the busy ones
+        if not trouble or (absent and attempt >= 1):
+            raise NotReady
+        time.sleep(float(os.environ.get("WX_TEST_WAIT", min(20, 4 * (attempt + 1)))))
+    raise RuntimeError(f"no server could deliver {path} ({trouble})")
 
 
 def get_index(name, run, h, path="path"):
-    """Return (grib_url, [record, ...]) from the first server that has the file."""
+    """Return (path of the grib file, [record, ...])."""
     m = MODELS[name]
-    for base in bases_for(name):
-        url = f"{base}/{m[path](run, h)}"
-        idx = url[: -len("grib2")] + "index" if m["index"] == "json" else url + ".idx"
-        try:
-            r = http.get(idx, timeout=30)
-        except requests.RequestException as e:
-            print(f"    {name}: {base} unreachable ({type(e).__name__})")
-            continue
-        if r.status_code == 200:
-            return url, (parse_json_index if m["index"] == "json" else parse_idx)(r.text)
-        if r.status_code not in (403, 404):
-            print(f"    {name}: HTTP {r.status_code} from {idx}")
-    raise NotReady
+    p = m[path](run, h)
+    js = m["index"] == "json"
+    r = download(name, p[: -len("grib2")] + "index" if js else p + ".idx", 200, timeout=30)
+    return p, (parse_json_index if js else parse_idx)(r.text)
 
 
 def parse_json_index(text):
@@ -138,12 +165,9 @@ def choose(name, recs, h):
     return want
 
 
-def fetch_field(url, rec):
-    rng = f"bytes={rec['start']}-{rec['end']}"
-    r = http.get(url, headers={"Range": rng}, timeout=120)
-    if r.status_code != 206:
-        raise RuntimeError(f"expected a partial download, got HTTP {r.status_code}: {url}")
-    return r.content
+def fetch_field(name, path, rec):
+    # the mirrors hold identical files, so byte positions work on any of them
+    return download(name, path, 206, {"Range": f"bytes={rec['start']}-{rec['end']}"}).content
 
 
 # ---------- decoding and regridding ----------
@@ -337,17 +361,7 @@ def read_plane(path, name, grid):
 
 
 def fetch_whole(name, path):
-    for base in bases_for(name):
-        try:
-            r = http.get(f"{base}/{path}", timeout=120)
-        except requests.RequestException as e:
-            print(f"    {name}: {base} unreachable ({type(e).__name__})")
-            continue
-        if r.status_code == 200:
-            return r.content
-        if r.status_code not in (403, 404):
-            print(f"    {name}: HTTP {r.status_code} for {path}")
-    raise NotReady
+    return download(name, path, 200).content
 
 
 def load_cmc(name, run, h, grid, wgrid):
@@ -392,9 +406,9 @@ def load_wind(name, run, h, wgrid, url, recs, path):
         return None
     w = {}
     for a, b in (("u10", "v10"), ("u85", "v85")):
-        bu, bv = fetch_field(*got[a]), fetch_field(*got[b])
+        bu, bv = fetch_field(name, *got[a]), fetch_field(name, *got[b])
         w[a], w[b] = to_earth(to_grid(bu, wgrid)[0], to_grid(bv, wgrid)[0], bu, wgrid)
-    w["t85"] = to_grid(fetch_field(*got["t85"]), wgrid)[0] - 273.15
+    w["t85"] = to_grid(fetch_field(name, *got["t85"]), wgrid)[0] - 273.15
     return w
 
 
@@ -410,14 +424,14 @@ def load_hour(name, run, h, grid, path="path", wgrid=None):
             if rec is None:  # the map still works, icy precip just shows as rain or snow
                 print(f"    {name} hour {h}: no {k} field")
                 continue
-            buf = fetch_field(url, rec)
+            buf = fetch_field(name, url, rec)
             if k == "ptype":  # WMO codes: 3 freezing rain, 12 freezing drizzle, 8 ice pellets
                 flags["frzr"] = to_grid(buf, grid, lambda v: np.isin(np.round(v), (3, 12)) * 1.0)[0]
                 flags["sleet"] = to_grid(buf, grid, lambda v: (np.round(v) == 8) * 1.0)[0]
             else:
                 flags[k] = to_grid(buf, grid, np.nan_to_num)[0]
             continue
-        v, units = to_grid(fetch_field(url, rec), grid)
+        v, units = to_grid(fetch_field(name, url, rec), grid)
         out[k] = v / 100 if k == "msl" else v - 273.15 if k == "t2m" else v if k == "csnow" else to_mm(v, units, name)
     zero = np.zeros((grid.ny, grid.nx))
     out["ice"] = np.where(flags.get("frzr", zero) >= 0.5, 1, np.where(flags.get("sleet", zero) >= 0.5, 2, 0))
@@ -441,18 +455,18 @@ def upgrade_run(name, run, grid, wgrid, args, deadline):
     hours = [h for h in m["hours"](run.hour) if h <= args.max_hour]
     try:
         get_index(name, run, hours[-1], "fine_path")
-    except NotReady:
+    except (NotReady, RuntimeError):  # not published, or servers down: use the normal files
         return None
-    side = DATA.parent.parent / "work" / rid
-    shutil.rmtree(side, ignore_errors=True)
-    side.mkdir(parents=True)
+    side = DATA / "_fine" / rid  # kept between updates, so an interrupted run continues
+    side.mkdir(parents=True, exist_ok=True)
+    todo = [h for h in hours if not (side / f"{h:03d}.bin").exists()]
     try:
         with ThreadPoolExecutor(4) as pool:
-            for k in range(0, len(hours), 4):
+            for k in range(0, len(todo), 4):
                 if time.time() > deadline:
-                    print(f"  {name} {rid}: no time left for {m['fine_res']}, will retry next time")
+                    print(f"  {name} {rid}: time limit reached during {m['fine_res']}, will continue next time")
                     return None
-                jobs = [(h, pool.submit(load_hour, name, run, h, grid, "fine_path", wgrid)) for h in hours[k:k + 4]]
+                jobs = [(h, pool.submit(load_hour, name, run, h, grid, "fine_path", wgrid)) for h in todo[k:k + 4]]
                 for h, job in jobs:
                     f = job.result()
                     f["snw"] = np.minimum(f["snw"], f["pcp"])
@@ -464,8 +478,6 @@ def upgrade_run(name, run, grid, wgrid, args, deadline):
     except Exception as e:
         print(f"  {name} {rid}: {m['fine_res']} FAILED, using {m['res']}: {type(e).__name__}: {e}")
         return None
-    finally:
-        shutil.rmtree(side, ignore_errors=True)
     print(f"  {name} {rid}: +{len(hours)} hours at {m['fine_res']}, complete")
     return len(hours)
 
@@ -601,6 +613,9 @@ def main():
                 print(f"  {n} {run:%Y%m%d%H}: FAILED: {type(e).__name__}: {e}")
     for n in MODELS:
         for d in sorted((DATA / n).glob("*"), reverse=True)[MODELS[n]["keep"]:]:
+            shutil.rmtree(d)
+    for d in (DATA / "_fine").glob("*"):  # leftovers from runs that are gone or finished
+        if (DATA / "ecmwf" / d.name / "fine").exists() or not (DATA / "ecmwf" / d.name).exists():
             shutil.rmtree(d)
     trim()
     write_manifest(grids, wgrids)

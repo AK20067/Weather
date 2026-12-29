@@ -79,7 +79,8 @@ MODELS = {
         label="ECMWF", detail="0.1° (newest run may be 0.25°), to 15 days", index="json", dx=0.07, keep=8,
         hours=lambda c: steps((0, 144, 3), (150, 360, 6)) if c in (0, 12) else steps((0, 144, 3)),
         path=ecmwf_path, res="0.25°", fine_path=ecmwf_fine_path, fine_res="0.1°",
-        bases=["https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com",
+        bases=["https://storage.googleapis.com/ecmwf-open-data",
+               "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com",
                "https://data.ecmwf.int/forecasts"],
         msl="msl", snow="total", snow_name="sf"),
     "cmc": dict(
