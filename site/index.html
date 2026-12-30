@@ -3,27 +3,39 @@
 <head>
 <meta charset="utf-8">
 <title>Northeast Forecast Models</title>
-<meta name="description" content="Interactive GFS, ECMWF, CMC, HRRR and RRFS forecast maps for the Northeast.">
+<meta name="description" content="Interactive GFS, ECMWF, CMC, HRRR and RRFS forecast maps, NWS radar and GOES satellite loops for the Northeast.">
 <meta name="theme-color" content="#fbfcfd" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1d2b39" media="(prefers-color-scheme: dark)">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/192.png">
+<link rel="apple-touch-icon" href="icons/180.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="NE Weather">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@400;500;600&display=swap">
 <link rel="stylesheet" href="vendor/leaflet.css">
 <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body data-view="models">
 <header>
-  <h1>Northeast Forecast Models</h1>
+<div class="controls">
   <div class="row">
-    <div class="seg" id="models" role="group" aria-label="Model"></div>
-    <select id="product" aria-label="Map type"></select>
-    <div class="runs">
+    <nav class="seg views" aria-label="View"></nav>
+    <div class="seg m" id="models" role="group" aria-label="Model"></div>
+    <select id="product" class="m" aria-label="Map type"></select>
+    <div class="runs m">
       <button id="older" class="rb" title="Previous run, same valid time (down arrow)"><svg viewBox="0 0 24 24"><path d="M20 12H5M11 5l-7 7 7 7"/></svg><span>Prev run</span></button>
       <select id="run" aria-label="Model run"></select>
       <button id="newer" class="rb" title="Next run, same valid time (up arrow)"><span>Next run</span><svg viewBox="0 0 24 24"><path d="M4 12h15M13 5l7 7-7 7"/></svg></button>
     </div>
+    <select id="site" class="r" aria-label="Radar site"></select>
+    <div class="seg s" id="satkind" role="group" aria-label="Satellite picture"></div>
+    <div class="seg r s" id="span" role="group" aria-label="Loop length"></div>
   </div>
-  <div class="tabs" id="products" role="group" aria-label="Map type"></div>
+  <div class="tabs m" id="products" role="group" aria-label="Map type"></div>
+</div>
+<h1>Northeast Forecast Models</h1>
 </header>
 <div class="scrub">
   <button id="prev" class="ib" aria-label="Previous hour" title="Previous hour (left arrow)"><svg viewBox="0 0 24 24"><path class="f" d="M18 5v14L8 12zM5 5h2.5v14H5z"/></svg></button>
@@ -34,17 +46,22 @@
 </div>
 <main>
   <div id="map"></div>
+  <div id="sat"></div>
   <div class="title"><strong id="t1"></strong><span id="t2"></span></div>
   <div class="legend"><button id="fold" aria-expanded="true" aria-controls="legend" title="Show or hide the legend"><span id="unit"></span><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button><div id="legend"></div>
     <label class="op">Opacity <input id="opacity" type="range" min="20" max="100" value="82"></label></div>
+  <details class="credit"><summary><span id="updated" class="m"></span> <u>Credits</u></summary>
+  <p class="m" id="updated2"></p>
+  <p>Not an official forecast. For warnings, use weather.gov.</p>
+  <p>Models: NOAA/NCEP (GFS, HRRR, RRFS); ECMWF open data (CC BY 4.0, modified); Environment and Climate Change Canada (CMC/GDPS, modified). Radar: NWS NEXRAD via Iowa Environmental Mesonet. Satellite view: NOAA/NESDIS/STAR GOES-19. Boundaries: US Census, Natural Earth. Satellite and topo base maps: USGS.</p></details>
   <p id="note" role="status" hidden></p>
 </main>
 <footer>
   <div class="strip" id="strip"></div>
-  <details class="credit"><summary><span id="updated"></span> Not an official forecast. <u>Data credits</u></summary>
-  NOAA/NCEP (GFS, HRRR, RRFS); ECMWF open data (CC BY 4.0, modified); Environment and Climate Change Canada (CMC/GDPS, modified). Boundaries: US Census, Natural Earth. Satellite and topo: USGS The National Map.</details>
 </footer>
+<nav class="views bottom" aria-label="View"></nav>
 <script src="vendor/leaflet.js"></script>
 <script src="app.js"></script>
+<script src="live.js"></script>
 </body>
 </html>

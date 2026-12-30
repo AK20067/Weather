@@ -12,6 +12,14 @@ Interactive maps of GFS, ECMWF, CMC, HRRR and RRFS forecasts, updated hourly by 
 
 The first run downloads several past runs of every model. It stops at 40 minutes and continues in the next hourly update if needed.
 
+## Views
+
+- **Models:** the forecast maps below.
+- **Radar:** NWS NEXRAD base reflectivity, one site or all of the Northeast, looped over the past 1, 3 or 6 hours. Tiles and scan times come from Iowa Environmental Mesonet and load directly in the browser.
+- **Satellite:** GOES-19 Northeast pictures from NOAA/NESDIS/STAR, also loaded directly. `site/live.js` holds both.
+
+The site can be added to a phone home screen (`site/manifest.webmanifest`, `site/sw.js`). When changing `sw.js` caching, raise the number in its cache names.
+
 ## Using the page
 
 - Arrow left/right: forecast hour. Arrow up/down: newer/older run at the same valid time. Space: play.
