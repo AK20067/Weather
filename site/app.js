@@ -181,7 +181,7 @@ function pen(c, a) { // 2D context in screen pixels, plus a function that switch
   const screen = () => x.setTransform(a.q,0,0,a.q,0,0), world = () => x.setTransform(a.q*a.k,0,0,a.q*a.k,(ORG.x*a.k-a.x0)*a.q,(ORG.y*a.k-a.y0)*a.q);
   const stroke = (path, color, width, dash) => { world(); x.setLineDash((dash || []).map(d => d/a.k)); x.strokeStyle = color; x.lineWidth = width/a.k; x.stroke(path); };
   const at = (lng, lat) => { const [u, v] = px8(lng, lat); return [(u+ORG.x)*a.k-a.x0, (v+ORG.y)*a.k-a.y0]; };
-  const text = (str, X, Y, font, color, halo) => { screen(); x.font = font+' "Barlow Semi Condensed","Arial Narrow",sans-serif'; x.lineJoin = "round"; x.lineWidth = 3; x.strokeStyle = halo; x.strokeText(str, X, Y); x.fillStyle = color; x.fillText(str, X, Y); };
+  const text = (str, X, Y, font, color, halo) => { screen(); x.font = font+' "Open Sans",Verdana,sans-serif'; x.lineJoin = "round"; x.lineWidth = 3; x.strokeStyle = halo; x.strokeText(str, X, Y); x.fillStyle = color; x.fillText(str, X, Y); };
   x.lineJoin = x.lineCap = "round"; screen(); return {x, screen, world, stroke, at, text};
 }
 function drawGround() {
