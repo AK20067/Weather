@@ -26,6 +26,10 @@ The site can be added to a phone home screen (`site/manifest.webmanifest`, `site
 - Click the map for values at a point.
 - The address bar always links to the current map.
 
+## HRRR runs
+
+HRRR runs every hour. The 00, 06, 12 and 18Z runs go to 48 hours; the ones in between go to 18. The page keeps 6 major runs plus the last 12 hours of hourly runs, lists them separately, and steps through one kind at a time. `hourly=12` in `scripts/models.py` controls this.
+
 ## How each product is made
 
 | Product | Method |

@@ -562,11 +562,32 @@ def check_layout():
     mark.write_text(json.dumps(want))
 
 
+def runs_wanted(name, now):
+    """Run times to look for, newest first. One extra, in case the newest is not out yet."""
+    m = MODELS[name]
+    step = m.get("every", 6)
+    first = now.replace(hour=now.hour // step * step, minute=0, second=0, microsecond=0)
+    out = {first - timedelta(hours=step * k) for k in range(m["keep"] + 1)}
+    out |= {now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=k) for k in range(m.get("hourly", 0))}
+    return sorted((r for r in out if now - r >= timedelta(hours=m.get("delay", 0))), reverse=True)
+
+
+def prune(now):
+    """Delete runs past their keep limit."""
+    for name, m in MODELS.items():
+        dirs = sorted((d for d in (DATA / name).glob("*") if d.is_dir()), reverse=True)
+        between = [d for d in dirs if "hourly" in m and int(d.name[8:]) % 6]
+        old = [d for d in dirs if d not in between][m["keep"]:]
+        cutoff = f"{now - timedelta(hours=m.get('hourly', 0)):%Y%m%d%H}"
+        for d in old + [d for d in between if d.name <= cutoff]:
+            shutil.rmtree(d)
+
+
 def write_manifest(grids, wgrids):
     models = {}
     for name, m in MODELS.items():
         runs = []
-        for d in sorted((DATA / name).glob("*"), reverse=True)[: m["keep"]]:
+        for d in sorted((DATA / name).glob("*"), reverse=True):
             hrs = sorted(int(p.stem) for p in d.glob("*.bin"))
             if hrs:
                 res = m.get("fine_res" if (d / "fine").exists() else "res", "")
@@ -595,14 +616,12 @@ def main():
     new, failed = 0, []
     check_layout()
     # newest run of every model first, then work backwards through older runs
-    for back in range(max(MODELS[n]["keep"] for n in names) + 1):
+    wanted = {n: runs_wanted(n, now)[: args.runs] for n in names}
+    for back in range(max(map(len, wanted.values()))):
         for n in names:
-            if back > MODELS[n]["keep"] or back >= args.runs or time.time() > deadline:
+            if back >= len(wanted[n]) or time.time() > deadline:
                 continue
-            every = MODELS[n].get("every", 6)
-            run = now.replace(hour=now.hour // every * every, minute=0, second=0, microsecond=0) - timedelta(hours=every * back)
-            if now - run < timedelta(hours=MODELS[n].get("delay", 0)):
-                continue
+            run = wanted[n][back]
             if back and not (DATA / n / f"{run:%Y%m%d%H}").exists() and stored_mb() > MAX_MB * 0.85:
                 continue  # nearly full: do not fetch old runs that trim() would delete again
             try:
@@ -611,9 +630,7 @@ def main():
             except Exception as e:  # one broken model must not stop the others
                 failed.append(n)
                 print(f"  {n} {run:%Y%m%d%H}: FAILED: {type(e).__name__}: {e}")
-    for n in MODELS:
-        for d in sorted((DATA / n).glob("*"), reverse=True)[MODELS[n]["keep"]:]:
-            shutil.rmtree(d)
+    prune(now)
     for d in (DATA / "_fine").glob("*"):  # leftovers from runs that are gone or finished
         if (DATA / "ecmwf" / d.name / "fine").exists() or not (DATA / "ecmwf" / d.name).exists():
             shutil.rmtree(d)

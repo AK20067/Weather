@@ -66,6 +66,7 @@ def cmc_path(t, h, var):
 # fine_path: optional higher-resolution files; a run is switched over once all are published
 # every: hours between runs (default 6); delay: hours after the run time before it is complete
 # upper_path: file holding 850 mb fields, if different
+# hourly: also fetch the runs between 00/06/12/18 UTC, and keep them for this many hours
 # keep:  number of runs stored on the site
 # dx:    output grid spacing in degrees of longitude
 MODELS = {
@@ -88,8 +89,8 @@ MODELS = {
         hours=lambda c: steps((0, 240, 3)), path=cmc_path,
         bases=["https://dd.weather.gc.ca", "https://dd.meteo.gc.ca"], snow="total"),
     "hrrr": dict(
-        label="HRRR", detail="3 km, to 48 hours", index="idx", dx=0.035, keep=6,
-        hours=lambda c: steps((0, 48, 1)), path=hrrr_path,
+        label="HRRR", detail="3 km, major runs to 48 hours, hourly runs to 18", index="idx", dx=0.035, keep=6,
+        hourly=12, hours=lambda c: steps((0, 48 if c % 6 == 0 else 18, 1)), path=hrrr_path,
         bases=["https://noaa-hrrr-bdp-pds.s3.amazonaws.com",
                "https://nomads.ncep.noaa.gov/pub/data/nccf/com/hrrr/prod"],
         msl="MSLMA", snow="total", snow_name="WEASD"),

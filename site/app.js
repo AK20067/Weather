@@ -47,6 +47,8 @@ const valid = (id, h) => t0(id) + h * 36e5;
 const fmt = (t, o) => new Intl.DateTimeFormat("en-US", {timeZone: TZ, ...o}).format(t);
 const runName = id => `${id.slice(8)}Z ${new Intl.DateTimeFormat("en-US",{timeZone:"UTC",weekday:"short",month:"short",day:"numeric"}).format(t0(id))}`;
 const runShort = id => `${id.slice(8)}Z ${+id.slice(4,6)}/${+id.slice(6,8)}`, small = () => innerWidth < 640 || innerHeight < 480;
+const major = id => +id.slice(8) % 6 === 0; // 00, 06, 12, 18Z; HRRR also has shorter runs every hour in between
+const kin = () => M.models[S.model].runs.filter(r => major(r.id) === major(S.run)); // prev/next stay within the same kind of run
 function say(msg) { $("note").hidden = !msg; $("note").textContent = msg || ""; }
 
 /* ---------- data ---------- */
@@ -397,8 +399,11 @@ function controls() {
   buttons($("models"), Object.entries(M.models).map(([k,m]) => [k, m.label, m.detail]), S.model, k => change(k, null));
   buttons($("products"), Object.entries(PRODUCTS).map(([k,p]) => [k, p.name]), S.prod, setProduct);
   $("product").replaceChildren(...Object.entries(PRODUCTS).map(([k,p]) => new Option(p.name, k, false, k === S.prod)));
-  const rs = M.models[S.model].runs, i = rs.findIndex(r => r.id === S.run);
-  $("run").replaceChildren(...rs.map(r => new Option((small() ? runShort(r.id) : runName(r.id)) + (r.hours.at(-1) < r.last ? (small() ? ` (+${r.hours.at(-1)})` : ` (to hour ${r.hours.at(-1)})`) : ""), r.id, false, r.id === S.run)));
+  const all = M.models[S.model].runs, rs = kin(), i = rs.findIndex(r => r.id === S.run);
+  const option = r => new Option((small() ? runShort(r.id) : runName(r.id)) + (r.hours.at(-1) < r.last ? (small() ? ` (+${r.hours.at(-1)})` : ` (to hour ${r.hours.at(-1)})`) : ""), r.id, false, r.id === S.run);
+  const group = (label, list) => { const g = document.createElement("optgroup"); g.label = label; g.append(...list.map(option)); return g; };
+  const between = all.filter(r => !major(r.id));
+  $("run").replaceChildren(...(between.length ? [group("Major runs (48 h)", all.filter(r => major(r.id))), group("Hourly runs (18 h)", between)] : all.map(option)));
   $("older").disabled = i >= rs.length-1; $("newer").disabled = i <= 0;
   loaded(); preload();
   if (small()) return; // phones use the slider instead of the hour strip
@@ -423,16 +428,25 @@ function controls() {
   }));
 }
 function setProduct(k) {
-  S.prod = k; if (baseHour(k, run(), S.h) === null) S.h = run().hours.find(h => baseHour(k, run(), h) !== null) ?? S.h; controls(); show();
+  S.prod = k;
+  if (baseHour(k, run(), S.h) === null) {
+    const h = run().hours.find(h => baseHour(k, run(), h) !== null);
+    if (h !== undefined) S.h = h;
+    else return change(S.model, null); // an hourly HRRR run is too short for 24 h maps: use the newest run that is not
+  }
+  controls(); show();
 }
 /* Switch model or run but keep looking at the same valid time. */
 function change(model, id) {
-  const want = valid(S.run, S.h), rs = M.models[model].runs;
-  S.model = model; S.run = id || rs[0].id;
-  S.h = run().hours.reduce((a, h) => Math.abs(valid(S.run,h)-want) < Math.abs(valid(S.run,a)-want) ? h : a);
+  const want = valid(S.run, S.h), rs = M.models[model].runs, can = r => r.hours.filter(h => baseHour(S.prod, r, h) !== null);
+  S.model = model;
+  // no run picked: take the newest one that reaches the time on screen and can make this map
+  S.run = id || (rs.find(r => can(r).some(h => Math.abs(valid(r.id, h)-want) <= 3*36e5)) || rs.find(r => can(r).length) || rs[0]).id;
+  const hs = usable().length ? usable() : run().hours;
+  S.h = hs.reduce((a, h) => Math.abs(valid(S.run,h)-want) < Math.abs(valid(S.run,a)-want) ? h : a);
   controls(); show();
 }
-function shiftRun(d) { const rs = M.models[S.model].runs, r = rs[rs.findIndex(r => r.id === S.run)+d]; if (r) change(S.model, r.id); }
+function shiftRun(d) { const rs = kin(), r = rs[rs.findIndex(r => r.id === S.run)+d]; if (r) change(S.model, r.id); }
 function shiftHour(d, wrap) {
   const hs = usable(); if (!hs.length) return;
   let i = hs.indexOf(S.h) + d; if (wrap) i = (i + hs.length) % hs.length;
@@ -451,7 +465,7 @@ function legend(P, r) {
 async function show() {
   if (view !== "models" || !M) return;
   const id = ++shown, P = PRODUCTS[S.prod], m = M.models[S.model], t = valid(S.run, S.h);
-  $("t1").textContent = `${m.label}${run().res ? ` ${run().res}` : ""} ${runName(S.run)}, ${P.name}`;
+  $("t1").textContent = `${m.label}${run().res ? ` ${run().res}` : ""} ${runName(S.run)}${major(S.run) ? "" : " (hourly run)"}, ${P.name}`;
   $("t2").textContent = `Valid ${fmt(t, {weekday:"short",month:"short",day:"numeric",hour:"numeric",timeZoneName:"short"})} (hour ${S.h})`;
   for (const b of $("strip").querySelectorAll("button")) {
     const on = +b.dataset.h === S.h; b.classList.toggle("on", on); b.toggleAttribute("aria-current", on);
@@ -464,7 +478,7 @@ async function show() {
   try {
     const v = await values(S.prod, S.h);
     if (id !== shown) return;
-    if (!v) { say("24-hour totals start at forecast hour 24. Pick a later time below."); clearMap(); legend(P, 24); return; }
+    if (!v) { say(run().last < 24 ? "Hourly HRRR runs stop at 18 hours, so they have no 24-hour maps. Pick a major run instead." : "24-hour totals start at forecast hour 24. Pick a later time."); clearMap(); legend(P, 24); return; }
     say(""); paint(v, P, v.g || m.grid); legend(P, v.hours);
     if (popup) readout(popup.getLatLng()).then(h => h && id === shown && popup?.setContent(h));
   } catch (e) {
@@ -520,7 +534,7 @@ async function freshen() {
   if (view !== "models") return live.refresh();
   try {
     const m = await getJSON("data/manifest.json"); if (!M || m.updated === M.updated) return;
-    const newest = S.run === M.models[S.model].runs[0].id; M = m; stamp();
+    const newest = S.run === kin()[0].id; M = m; stamp();
     if (!M.models[S.model]) S.model = Object.keys(M.models)[0];
     if (newest || !run()) change(S.model, null); else controls();
   } catch {}
