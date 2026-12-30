@@ -228,6 +228,7 @@ function soften(f, nx, ny) {
 }
 let scene = null;
 function paint(v, P, g) {
+  if (view !== "models") return; // switched away while this was loading
   const n = g.nx*g.ny, d = new Float32Array(n*4), f = v.out;
   if (v.mix) { const a = v.mix[0], b = soften(v.mix[1], g.nx, g.ny), c = soften(v.mix[2], g.nx, g.ny); for (let i = 0, o = 0; i < n; i++, o += 4) { d[o] = f[i]; d[o+1] = a[i]; d[o+2] = b[i]; d[o+3] = c[i]; } }
   else for (let i = 0, o = 0; i < n; i++, o += 4) d[o] = f[i];
@@ -275,7 +276,7 @@ gpu = startGPU();
 layer.wx.addEventListener("webglcontextlost", e => { e.preventDefault(); gpu = null; });
 layer.wx.addEventListener("webglcontextrestored", () => { gpu = startGPU(); if (scene) { scene.fresh = true; drawColors(); } });
 function drawColors() {
-  if (!scene) return;
+  if (!scene || view !== "models") return;
   const {g, d, scales, mode} = scene, a = area(), [w,e,s,n] = g.bounds, nw = map.project([n,w], a.z), se = map.project([s,e], a.z);
   place(layer.wx, a);
   const ax = (g.nx-1)/(se.x-nw.x), ay = (g.ny-1)/(se.y-nw.y), W = layer.wx.width, H = layer.wx.height;
@@ -472,7 +473,7 @@ async function show() {
     say(e.message === "nowind" ? `${m.label} wind data is missing for this hour. Try another hour or model.` : `Could not load this map (${e.message}). Check your connection, or reload the page if it has been open a long time.`);
   }
 }
-function clearMap() { scene = null; layer.wx.width = 0; drawInk(); }
+function clearMap() { shown++; scene = null; layer.wx.width = 0; drawInk(); }
 function stop() { clearTimeout(timer); timer = null; playIcon(false); }
 function playIcon(on) {
   $("play").innerHTML = `<svg viewBox="0 0 24 24"><path class="f" d="${on ? "M6 5h4v14H6zM14 5h4v14h-4z" : "M7 4v16l13-8z"}"/></svg>`;
