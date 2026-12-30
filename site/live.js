@@ -2,7 +2,7 @@
 /* Radar and satellite loops, and switching between the three views. */
 const VIEWS = {models: "Models", radar: "Radar", satellite: "Satellite"};
 const SITES = [["USCOMP","Northeast (all sites)",43,-73.4],["BOX","Boston, MA",41.956,-71.137],["GYX","Portland, ME",43.891,-70.256],["CBW","Houlton, ME",46.039,-67.806],["CXX","Burlington, VT",44.511,-73.166],["ENX","Albany, NY",42.586,-74.064],["TYX","Fort Drum, NY",43.756,-75.68],["BGM","Binghamton, NY",42.2,-75.985],["BUF","Buffalo, NY",42.949,-78.737],["OKX","New York City, NY",40.866,-72.864],["DIX","Philadelphia, PA",39.947,-74.411],["CCX","State College, PA",40.923,-78.004],["PBZ","Pittsburgh, PA",40.532,-80.218],["DOX","Dover, DE",38.826,-75.44],["LWX","Washington, DC",38.976,-77.478]];
-const IEM = "https://mesonet.agron.iastate.edu", MIRRORS = "https://mesonet{s}.agron.iastate.edu", STAR = "https://cdn.star.nesdis.noaa.gov/GOES19/";
+const IEM = "https://mesonet.agron.iastate.edu", STAR = "https://cdn.star.nesdis.noaa.gov/GOES19/";
 const SATS = {color: ["Color", "ABI/SECTOR/ne/GEOCOLOR/", "ABI-ne-GEOCOLOR"], lightning: ["Color + lightning", "GLM/SECTOR/ne/EXTENT3/", "GLM-ne-EXTENT3"]};
 const DBZ = [[5,"#04e9e7"],[10,"#019ff4"],[15,"#0300f4"],[20,"#02fd02"],[25,"#01c501"],[30,"#008e00"],[35,"#fdf802"],[40,"#e5bc00"],[45,"#fd9500"],[50,"#fd0000"],[55,"#d40000"],[60,"#bc0000"],[65,"#f800fd"],[70,"#9854c6"]];
 const two = n => String(n).padStart(2, "0"), utc = t => { const d = new Date(t); return [d.getUTCFullYear(), two(d.getUTCMonth()+1), two(d.getUTCDate()), two(d.getUTCHours()), two(d.getUTCMinutes())]; };
@@ -16,7 +16,7 @@ const BOX = [[0,0],[1000,1000]], satCv = document.createElement("canvas"); L.svg
 const live = {
   frames: [], i: 0, shown: null, job: 0, filling: 0, alpha: .82,
   site: recall("site", v => SITES.some(s => s[0] === v), "USCOMP"), sat: recall("satKind", v => SATS[v], "color"), span: +recall("span", v => [1,3,6].includes(+v), 1),
-  max: () => small() ? 14 : 18,
+  max: () => small() ? 14 : 24,
 
   /* ----- lists of available times ----- */
   async times() {
@@ -61,22 +61,24 @@ const live = {
     return f.wait ||= new Promise(done => {
       const end = ok => { f.ready = ok; f.bad = !ok; if (!ok) f.wait = null; this.bar(); done(ok); };
       if (view === "satellite") return picture(satURL(f.t, small() ? 600 : 1200)).then(img => { f.img = img; end(!!img); });
-      // Loop frames use half-resolution tiles (a quarter as many requests); see sharpen() for the paused frame.
-      let good = 0; f.layer = this.tiles(f.t, {opacity: 0, tileSize: 512, zoomOffset: -1})
-        .on("tileload", () => { if (!good++ && this.frames[this.i] === f && !this.shown) f.layer.setOpacity(this.alpha); }) // first picture: show pieces as they arrive
-        .once("load", () => end(good > 0)).addTo(map);
+      const b = this.reach(), url = radarURL(f.t, b, small() ? 1100 : 1600);
+      sure(url).then(img => { if (img && view === "radar" && this.frames.includes(f)) f.layer = L.imageOverlay(img, latLngs(b), {pane: "wx", opacity: 0}).addTo(map); end(!!f.layer); });
     });
   },
-  tiles(t, o) {
-    const l = L.tileLayer(`${MIRRORS}/cache/tile.py/1.0.0/ridge::${this.site}-${this.site === "USCOMP" ? "N0Q" : "N0B"}-${t === LATEST ? 0 : utc(t).join("")}/{z}/{x}/{y}.png`,
-      {pane: "wx", subdomains: "123", maxZoom: 13, keepBuffer: 0, updateWhenIdle: true, bounds: this.reach(), ...o});
-    return l.on("tileerror", e => { if (!e.tile._again) { e.tile._again = true; e.tile.src = e.tile.src.replace(/mesonet\d/, "mesonet"); } }); // one more try on the main server
+  /* Area of a loop picture, in web-map meters: 350 km around one radar, or the whole Northeast. */
+  reach() {
+    const m = ([y, x]) => { const p = L.CRS.EPSG3857.project(L.latLng(y, x)); return [p.x, p.y]; };
+    if (this.site === "USCOMP") return [...m([38, -83]), ...m([48, -66])];
+    const s = SITES.find(s => s[0] === this.site), [x, y] = m([s[2], s[3]]), d = 35e4/Math.cos(s[2]*Math.PI/180); return [x-d, y-d, x+d, y+d];
   },
-  reach() { const s = SITES.find(s => s[0] === this.site); return this.site === "USCOMP" ? [[33,-90],[53,-60]] : [[s[2]-4.3, s[3]-6],[s[2]+4.3, s[3]+6]]; }, // no point asking for tiles beyond the radar's range
   /* Fetch the other frames in the background, newest first, a few at a time. */
   async fill() {
-    const id = ++this.filling, todo = [...this.frames].reverse().filter(f => !f.ready);
-    await Promise.all([0,1].map(async () => { while (todo.length && id === this.filling) await this.load(todo.shift()); }));
+    const id = ++this.filling;
+    for (let pass = 0; pass < 4 && id === this.filling; pass++) { // frames that failed get another chance
+      const todo = [...this.frames].reverse().filter(f => !f.ready); if (!todo.length) return;
+      if (pass) await new Promise(ok => setTimeout(ok, 3000*pass));
+      await Promise.all(Array.from({length: 3}, async () => { while (todo.length && id === this.filling) await this.load(todo.shift()); }));
+    }
   },
   bar() {
     if (view === "models") return;
@@ -90,17 +92,25 @@ const live = {
     $("slider").value = this.i; this.label(f);
     if (!f.ready && !await this.load(f)) return; // keep the previous picture up if this one is missing
     if (this.frames[this.i] !== f) return;
-    if (view === "radar") { this.crisp?.remove(); this.crisp = null; for (const o of this.frames) o.layer?.setOpacity(o === f ? this.alpha : 0); }
+    if (view === "radar") { if (this.shown !== f) this.dull(); for (const o of this.frames) o.layer?.setOpacity(o === f && !this.crisp ? this.alpha : 0); }
     else this.draw(f.img);
     clearTimeout(this.hi); this.hi = setTimeout(() => this.sharpen(f), 600); this.shown = f; this.bar();
   },
   draw(img) { if (satCv.width !== img.naturalWidth) satCv.width = satCv.height = img.naturalWidth; satCv.getContext("2d").drawImage(img, 0, 0); },
   async sharpen(f) { // once paused, swap in full resolution for the frame on screen
     if (timer || this.frames[this.i] !== f) return;
-    if (view === "radar") { this.crisp?.remove(); const c = this.crisp = this.tiles(f.t, {opacity: 0}).once("load", () => { if (this.crisp === c) { c.setOpacity(this.alpha); f.layer?.setOpacity(0); } }).addTo(map); return; }
+    if (view === "radar") {
+      // only worth it when zoomed in past the detail of the loop picture
+      const b = this.reach(), z = map.getZoom(), perPixel = 40075016.7/256/2**z, q = Math.min(devicePixelRatio || 1, 2);
+      if ((b[2]-b[0])/(small() ? 1100 : 1600) < perPixel/q*1.3) return this.dull(f);
+      const v = map.getBounds().pad(.1), P = p => L.CRS.EPSG3857.project(p), sw = P(v.getSouthWest()), ne = P(v.getNorthEast()), box = [sw.x, sw.y, ne.x, ne.y], img = await sure(radarURL(f.t, box, Math.min(2000, Math.round((ne.x-sw.x)/perPixel*q))));
+      if (!img || timer || view !== "radar" || this.frames[this.i] !== f) return;
+      const old = this.crisp; this.crisp = L.imageOverlay(img, latLngs(box), {pane: "wx", opacity: this.alpha}).addTo(map); old?.remove(); f.layer?.setOpacity(0); return;
+    }
     if (view !== "satellite") return;
     const img = await picture(satURL(f.t, small() ? 1200 : 2400)); if (img && !timer && this.frames[this.i] === f) this.draw(img);
   },
+  dull(f) { this.crisp?.remove(); this.crisp = null; f?.layer?.setOpacity(this.alpha); },
   label(f) {
     if (f.t === LATEST) { $("t1").textContent = `${this.name()} radar`; $("t2").textContent = "Latest scan. The loop is unavailable right now."; $("when").textContent = "Latest"; return; }
     const old = Math.round((Date.now()-f.t)/6e4), ago = old < 60 ? `${old} min ago` : `${Math.floor(old/60)} h ${old%60} min ago`;
@@ -126,20 +136,31 @@ async function persist(url) {
   }
   return null;
 }
+const latLngs = ([x0, y0, x1, y1]) => [L.CRS.EPSG3857.unproject(L.point(x0, y0)), L.CRS.EPSG3857.unproject(L.point(x1, y1))];
+/* One complete radar picture from Iowa Environmental Mesonet (https://mesonet.agron.iastate.edu/ogc/). */
+function radarURL(t, b, w) {
+  const u = t === LATEST ? null : utc(t), size = `&srs=EPSG:3857&bbox=${b.map(x => x.toFixed(1)).join(",")}&width=${w}&height=${Math.round(w*(b[3]-b[1])/(b[2]-b[0]))}`, ask = "service=WMS&version=1.1.1&request=GetMap&format=image/png&transparent=true&styles=" + size;
+  if (live.site === "USCOMP") return `${IEM}/cgi-bin/wms/nexrad/n0q-t.cgi?${ask}&layers=nexrad-n0q-wmst&time=${u[0]}-${u[1]}-${u[2]}T${u[3]}:${u[4]}:00Z`;
+  return `${IEM}/cgi-bin/wms/nexrad/ridge.cgi?${ask}&sector=${live.site}&prod=N0B` + (u ? `&layers=single-archive&year=${u[0]}&month=${u[1]}&day=${u[2]}&time=${u[3]}${u[4]}` : "&layers=single");
+}
+/* Load a picture, giving up on a stuck try after 20 seconds and trying up to three times. Recent ones are remembered. */
+const stash = new Map();
+async function sure(url) {
+  if (stash.has(url)) return stash.get(url);
+  for (let n = 0; n < 3; n++) {
+    const img = await Promise.race([picture(url), new Promise(ok => setTimeout(ok, 2e4, null))]);
+    if (img) { stash.set(url, img); if (stash.size > 60) stash.delete(stash.keys().next().value); return img; }
+    await new Promise(ok => setTimeout(ok, 600*(n+1)));
+  }
+  return null;
+}
 const satURL = (t, px) => { const d = new Date(t), day = Math.floor((Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - Date.UTC(d.getUTCFullYear(), 0, 0))/864e5), [, dir, tag] = SATS[live.sat];
   return `${STAR}${dir}${d.getUTCFullYear()}${String(day).padStart(3,"0")}${two(d.getUTCHours())}${two(d.getUTCMinutes())}_GOES19-${tag}-${px}x${px}.jpg`; };
 const picture = src => new Promise(ok => { const i = new Image(); i.onload = () => (i.decode ? i.decode().catch(() => {}) : Promise.resolve()).then(() => ok(i)); i.onerror = () => ok(null); i.src = src; });
 const thin = (a, n) => a.length <= n ? a : Array.from({length: n}, (_, i) => a[Math.round(i*(a.length-1)/(n-1))]);
 
-/* Every frame would fetch new tiles during a drag, so keep only the one on screen until the map settles. */
-map.on("movestart", () => {
-  if (view !== "radar") return; live.filling++;
-  const now = live.frames[live.i]; for (const f of live.frames) if (f !== live.shown && f !== now) { f.layer?.remove(); f.layer = f.wait = null; f.ready = false; }
-});
-map.on("moveend", () => {
-  if (view !== "radar") return; live.bar(); clearTimeout(live.settle);
-  live.settle = setTimeout(() => { if (view === "radar" && live.frames.length) { live.set(live.i); live.fill(); } }, 450);
-});
+/* The loop pictures stay put when the map moves; only the close-up needs replacing. */
+map.on("moveend", () => { if (view !== "radar" || !live.shown) return; clearTimeout(live.hi); live.hi = setTimeout(() => live.sharpen(live.frames[live.i]), 500); });
 
 /* Tap a radar dot to switch to that site. */
 const dots = L.layerGroup(SITES.slice(1).map(([id, name, y, x]) => L.marker([y, x], {title: name, alt: `${name} radar`, icon: L.divIcon({className: "dot", html: `<b></b><span>${id}</span>`, iconSize: [40, 34]})}).on("click", () => pickSite(id))));
