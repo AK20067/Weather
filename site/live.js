@@ -194,7 +194,7 @@ function setView(v, first) {
 $("site").onchange = e => pickSite(e.target.value);
 
 /* ---------- start ---------- */
-playIcon(false); map.fitBounds(HOME);
+playIcon(false); map.fitBounds(HOME, small() ? {} : {paddingTopLeft: [182, 0]}); // keep the view clear of the side list
 drawBase().catch(e => console.error("basemap", e));
 if (innerHeight < 480) $("fold").click(); // sideways phone: start with the legend tucked away
 { const [v, k] = location.hash.slice(1).split("-"); if (v === "radar" && SITES.some(s => s[0] === k)) live.site = k; if (v === "satellite" && SATS[k]) live.sat = k; if (v === "webcams" && CAMS[k]) cams.pick = k; setView(VIEWS[v] ? v : "models", true); }

@@ -143,9 +143,12 @@ h1{font-weight:700}
   .bottom button{background:none;border:0;border-top:3px solid transparent;text-shadow:none}.bottom .on{border-color:var(--accent);color:#fff}
   .title strong,#t1{font-size:13px}.title span{font-size:12px}#satkind button{font-size:12.5px}#span button{font-size:13px}#when{font-size:16px}}
 @media (max-height:480px){.seg button{font-size:12.5px;padding:5px 6px}.title strong,#t1{font-size:12.5px}}
-/* red box around the main selector */
-.views{outline:3px solid var(--red);outline-offset:1px}
-.bottom.views{outline-offset:-3px}
+/* service selector: plain tabs with a red bar, so it reads as navigation rather than another row of options */
+.row .views.seg{gap:2px;padding-right:12px;margin-right:2px;border-right:1px solid var(--line)}
+.row .views button,.row .views button:hover:enabled,.row .views .on,.row .views .on:hover:enabled{background:none;border:0;border-bottom:4px solid transparent;color:var(--soft);text-shadow:none;font-size:15px;padding:6px 9px 3px}
+.row .views button:hover:enabled{color:#fff}
+.row .views .on,.row .views .on:hover:enabled{color:#fff;border-bottom-color:var(--red)}
+.bottom button.on{border-top-color:var(--red);border-top-width:4px}
 /* webcams */
 #camview{position:absolute;inset:0;z-index:860;display:none;flex-direction:column;background:var(--bg);overflow-y:auto}
 [data-view=webcams] #camview{display:flex}
@@ -161,6 +164,21 @@ h1{font-weight:700}
 @media (max-width:640px){#cam{display:block;flex:1;height:42px}#cams{display:none}.camgrid{grid-template-columns:1fr 1fr;gap:8px;padding:8px}.camgrid small{display:none}.camgrid b{font-size:13px;padding:6px 7px 0}.camgrid button{padding-bottom:7px}
   .cambar{padding:6px 10px}.cambar p{font-size:12.5px}.cambar b{display:block;font-size:14px}.cambox{flex:0 0 auto;aspect-ratio:16/9;min-height:0}.bottom button{font-size:14px;padding:7px 4px}}
 @media (max-height:480px){#cam{display:block}#cams,.camnote{display:none}.cambar{padding:3px 10px}}
+/* map types: a vertical list floating over the left edge of the map */
+@media (min-width:641px) and (min-height:481px){
+  main #products{position:absolute;z-index:830;left:10px;top:50%;transform:translateY(-50%);height:max-content;max-height:calc(100% - 118px);width:172px;max-width:none;flex-direction:column;justify-content:safe center;gap:5px;padding:10px 9px;overflow-y:auto;
+    background:rgba(10,30,50,.68);-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px);border:1px solid rgba(255,255,255,.2);border-radius:14px}
+  main #products button{flex:none;white-space:normal;text-align:left;line-height:1.25;padding:9px 10px;font-size:13.5px;border:1px solid #061322}
+}
+/* short windows: not enough room above and below the list, so tighten it and move the title and credits beside it */
+@media (min-width:641px) and (min-height:481px) and (max-height:740px){
+  main #products{max-height:calc(100% - 16px);gap:3px;padding:7px}
+  main #products button{padding:5px 9px;font-size:13px}
+  [data-view=models] :is(.title,.credit){left:192px}
+  [data-view=models] .credit{max-width:min(430px,calc(100% - 200px))}
+}
 /* model drawings never show under radar or satellite */
 body:not([data-view=models]) :is(.leaflet-wx-pane,.leaflet-iso-pane)>canvas{display:none}
 @media (min-width:641px) and (max-width:1560px){.row{gap:8px 9px}.row .seg button,.row .rb{padding-left:8px;padding-right:8px}.tabs button{padding:6px 8px;font-size:13px}h1{padding:4px 6px}#run{max-width:205px}}
+@media (max-height:480px){.row .views.seg{padding-right:6px;gap:0}.row .views button{font-size:12.5px;padding:5px 4px 2px}}
+@media (max-width:640px){.row .views.seg{display:none}}

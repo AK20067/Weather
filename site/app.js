@@ -384,7 +384,7 @@ async function readout(ll) {
 map.on("click", async e => {
   if (view !== "models" || !M) return;
   const html = await readout(e.latlng);
-  if (html) { popup = L.popup({autoPan: true, autoPanPaddingTopLeft: [8, 64], autoPanPaddingBottomRight: [82, 8], maxWidth: 260}).setLatLng(e.latlng).setContent(html).openOn(map); }
+  if (html) { popup = L.popup({autoPan: true, autoPanPaddingTopLeft: [small() ? 8 : 192, 64], autoPanPaddingBottomRight: [82, 8], maxWidth: 260}).setLatLng(e.latlng).setContent(html).openOn(map); }
 });
 map.on("popupclose", () => popup = null);
 
