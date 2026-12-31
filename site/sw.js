@@ -1,6 +1,6 @@
 /* Lets the site open from a home screen, start fast, and show the last maps when offline. */
-const SHELL = "shell-6", DATA = "maps-6", KEEP = 160;
-const FILES = ["./", "style.css", "app.js", "live.js", "basemap.json", "manifest.webmanifest", "vendor/leaflet.js", "vendor/leaflet.css", "icons/192.png"];
+const SHELL = "shell-7", DATA = "maps-6", KEEP = 160;
+const FILES = ["./", "style.css", "app.js", "live.js", "webcams.js", "basemap.json", "manifest.webmanifest", "vendor/leaflet.js", "vendor/leaflet.css", "icons/192.png"];
 self.addEventListener("install", e => { self.skipWaiting(); e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES.map(f => new Request(f, {cache: "reload"}))))); });
 self.addEventListener("activate", e => e.waitUntil((async () => { for (const k of await caches.keys()) if (k !== SHELL && k !== DATA) await caches.delete(k); await clients.claim(); })()));
 async function newest(req, name) { // network first; the saved copy only if offline or very slow

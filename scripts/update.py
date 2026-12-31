@@ -23,6 +23,7 @@ from scipy.ndimage import gaussian_filter, map_coordinates, maximum_filter, mini
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from webcams import update_webcams
 from models import MAX_MB, MODELS, REGION
 
 DATA = Path(__file__).resolve().parent.parent / "site" / "data"
@@ -630,6 +631,14 @@ def main():
             except Exception as e:  # one broken model must not stop the others
                 failed.append(n)
                 print(f"  {n} {run:%Y%m%d%H}: FAILED: {type(e).__name__}: {e}")
+    try:
+        def page(url):
+            r = http.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0 (compatible; northeast-forecast-models; +https://github.com/AK20067/Weather)"})
+            r.raise_for_status()
+            return r.text
+        new += update_webcams(DATA, page)  # counts as new, so changed links get published
+    except Exception as e:  # never let a camera problem stop the forecasts
+        print(f"webcams: skipped ({type(e).__name__}: {e})")
     prune(now)
     for d in (DATA / "_fine").glob("*"):  # leftovers from runs that are gone or finished
         if (DATA / "ecmwf" / d.name / "fine").exists() or not (DATA / "ecmwf" / d.name).exists():

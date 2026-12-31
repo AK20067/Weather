@@ -520,7 +520,7 @@ $("fold").onclick = () => { const f = document.querySelector(".legend").classLis
 $("run").onchange = e => change(S.model, e.target.value);
 $("opacity").oninput = e => { layer.wx.style.opacity = e.target.value/100; live.fade(e.target.value/100); };
 addEventListener("keydown", e => {
-  if ((/INPUT|SELECT/.test(e.target.tagName) && e.target.id !== "slider") || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (view === "webcams" || (/INPUT|SELECT/.test(e.target.tagName) && e.target.id !== "slider") || e.metaKey || e.ctrlKey || e.altKey) return;
   const f = {ArrowLeft: () => step(-1), ArrowRight: () => step(1), ...(view === "models" && {ArrowUp: () => shiftRun(-1), ArrowDown: () => shiftRun(1)}), " ": play}[e.key];
   if (f) { e.preventDefault(); e.stopPropagation(); f(); }
 }, true);

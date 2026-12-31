@@ -1,6 +1,6 @@
 "use strict";
 /* Radar and satellite loops, and switching between the three views. */
-const VIEWS = {models: "Models", radar: "Radar", satellite: "Satellite"};
+const VIEWS = {models: "Models", radar: "Radar", satellite: "Satellite", webcams: "Webcams"};
 const SITES = [["USCOMP","Northeast (all sites)",43,-73.4],["BOX","Boston, MA",41.956,-71.137],["GYX","Portland, ME",43.891,-70.256],["CBW","Houlton, ME",46.039,-67.806],["CXX","Burlington, VT",44.511,-73.166],["ENX","Albany, NY",42.586,-74.064],["TYX","Fort Drum, NY",43.756,-75.68],["BGM","Binghamton, NY",42.2,-75.985],["BUF","Buffalo, NY",42.949,-78.737],["OKX","New York City, NY",40.866,-72.864],["DIX","Philadelphia, PA",39.947,-74.411],["CCX","State College, PA",40.923,-78.004],["PBZ","Pittsburgh, PA",40.532,-80.218],["DOX","Dover, DE",38.826,-75.44],["LWX","Washington, DC",38.976,-77.478]];
 const IEM = "https://mesonet.agron.iastate.edu", STAR = "https://cdn.star.nesdis.noaa.gov/GOES19/";
 const SATS = {color: ["Color", "ABI/SECTOR/ne/GEOCOLOR/", "ABI-ne-GEOCOLOR"], lightning: ["Color + lightning", "GLM/SECTOR/ne/EXTENT3/", "GLM-ne-EXTENT3"]};
@@ -52,7 +52,7 @@ const live = {
     this.set(atEnd ? list.length-1 : Math.max(0, list.findIndex(t => t >= was)));
     this.fill();
   },
-  refresh() { if (view !== "models" && !timer) this.open(true); },
+  refresh() { if ((view === "radar" || view === "satellite") && !timer) this.open(true); },
   drop() { this.filling++; for (const f of this.frames) f.layer?.remove(); this.crisp?.remove(); this.crisp = null; clearTimeout(this.hi); this.frames = []; this.i = 0; this.shown = null; this.bar(); },
   name() { return SITES.find(s => s[0] === this.site)[1] + (this.site === "USCOMP" ? "" : ` (K${this.site})`); },
 
@@ -173,8 +173,8 @@ function bars() {
   buttons($("satkind"), Object.entries(SATS).map(([k, [n]]) => [k, n]), live.sat, k => { live.sat = k; keep("satKind", k); bars(); live.open(); });
   buttons($("span"), [1,3,6].map(h => [h, `${h} h`, `Loop the past ${h} hours`]), live.span, h => { live.span = h; keep("span", h); bars(); live.open(); });
   dots.eachLayer(d => d.getElement()?.classList.toggle("on", d.options.alt.startsWith(SITES.find(s => s[0] === live.site)[1])));
-  history.replaceState(null, "", view === "radar" ? `#radar-${live.site}` : view === "satellite" ? `#satellite-${live.sat}` : location.hash);
-  if (view === "models") return;
+  history.replaceState(null, "", view === "radar" ? `#radar-${live.site}` : view === "satellite" ? `#satellite-${live.sat}` : view === "webcams" ? `#webcams-${cams.pick}` : location.hash);
+  if (view === "models" || view === "webcams") return;
   legend.key = ""; $("unit").textContent = view === "radar" ? "Reflectivity (dBZ), approximate" : live.sat === "lightning" ? "Colored patches are lightning" : "";
   $("legend").innerHTML = view === "radar" ? fineBar(DBZ, small() ? [5,20,35,50,65] : DBZ.map(d => d[0]).filter((_, i) => i % 2 === 0)) : "";
 }
@@ -182,9 +182,11 @@ function setView(v, first) {
   if (v === view && !first) return;
   stop(); live.job++; live.drop(); loading++; view = v; document.body.dataset.view = v; map.closePopup(); say("");
   if (v !== "models") clearMap();
+  if (v !== "webcams") cams.close();
   v === "radar" ? dots.addTo(map) : dots.remove();
   bars(); map.invalidateSize({animate: false}); satMap.invalidateSize({animate: false});
   if (v === "models") { if (!M) return startModels(); controls(); return show(); }
+  if (v === "webcams") return cams.open();
   if (v === "radar") aim();
   if (v === "satellite") { const s = satMap.getSize(); satMap.fitBounds(BOX, {animate: false}); if (small() && s.y > s.x) satMap.setView([500, 500], Math.log2(Math.min(s.y, s.x*1.25)/1000), {animate: false}); }
   live.open();
@@ -195,5 +197,5 @@ $("site").onchange = e => pickSite(e.target.value);
 playIcon(false); map.fitBounds(HOME);
 drawBase().catch(e => console.error("basemap", e));
 if (innerHeight < 480) $("fold").click(); // sideways phone: start with the legend tucked away
-{ const [v, k] = location.hash.slice(1).split("-"); if (v === "radar" && SITES.some(s => s[0] === k)) live.site = k; if (v === "satellite" && SATS[k]) live.sat = k; setView(VIEWS[v] ? v : "models", true); }
+{ const [v, k] = location.hash.slice(1).split("-"); if (v === "radar" && SITES.some(s => s[0] === k)) live.site = k; if (v === "satellite" && SATS[k]) live.sat = k; if (v === "webcams" && CAMS[k]) cams.pick = k; setView(VIEWS[v] ? v : "models", true); }
 if ("serviceWorker" in navigator && location.protocol === "https:" || location.hostname === "127.0.0.1") navigator.serviceWorker?.register("sw.js").catch(() => {});

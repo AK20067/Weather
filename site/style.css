@@ -65,7 +65,7 @@ h1{flex:1;margin:0;padding:4px 16px;text-align:center;color:var(--red);font-weig
 .row{padding-top:8px;gap:8px 14px;flex-wrap:nowrap}
 .views button{font-weight:600}.bottom{display:none}
 /* each view shows only its own controls */
-[data-view=models] :is(.r,.s):not(.m),[data-view=radar] :is(.m,.s):not(.r),[data-view=satellite] :is(.m,.r):not(.s){display:none!important}
+[data-view=models] :is(.r,.s,.c):not(.m),[data-view=radar] :is(.m,.s,.c):not(.r),[data-view=satellite] :is(.m,.r,.c):not(.s),[data-view=webcams] :is(.m,.r,.s):not(.c){display:none!important}
 #sat{position:absolute;inset:0;background:#050c22}#sat canvas{display:block}
 body:not([data-view=satellite]) #sat,[data-view=satellite] #map{visibility:hidden}
 [data-view=satellite] .op,[data-view=radar] footer,[data-view=satellite] footer{display:none}
@@ -143,5 +143,24 @@ h1{font-weight:700}
   .bottom button{background:none;border:0;border-top:3px solid transparent;text-shadow:none}.bottom .on{border-color:var(--accent);color:#fff}
   .title strong,#t1{font-size:13px}.title span{font-size:12px}#satkind button{font-size:12.5px}#span button{font-size:13px}#when{font-size:16px}}
 @media (max-height:480px){.seg button{font-size:12.5px;padding:5px 6px}.title strong,#t1{font-size:12.5px}}
+/* red box around the main selector */
+.views{outline:3px solid var(--red);outline-offset:1px}
+.bottom.views{outline-offset:-3px}
+/* webcams */
+#camview{position:absolute;inset:0;z-index:860;display:none;flex-direction:column;background:var(--bg);overflow-y:auto}
+[data-view=webcams] #camview{display:flex}
+[data-view=webcams] :is(.scrub,footer,.title,.legend,.credit,#map,#sat){display:none}
+#cam{display:none}
+.camgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;padding:12px}
+.camgrid button{display:flex;flex-direction:column;align-items:stretch;padding:0 0 9px;text-align:left;background:var(--btn);color:#fff;border:1px solid #061322;font-weight:400}
+.camgrid button:hover{background:var(--btn2)}.camgrid img{width:100%;aspect-ratio:16/9;object-fit:cover;background:#050f1a;display:block}.camgrid img.none{opacity:0}
+.camgrid b{font-weight:700;font-size:15px;padding:7px 10px 0}.camgrid small{font-size:12px;padding:1px 10px 0;line-height:1.35}
+.cambar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 12px}.cambar p,.camnote{margin:0}.cambar b{font-size:16px;margin-right:6px}.cambar .seg{flex:none}
+.cambox{flex:1 1 0;min-height:200px;background:#000}.cambox iframe{width:100%;height:100%;border:0;display:block}
+.camnote{padding:7px 12px;font-size:12px;color:var(--soft)}.camnote a{color:var(--accent)}
+@media (max-width:640px){#cam{display:block;flex:1;height:42px}#cams{display:none}.camgrid{grid-template-columns:1fr 1fr;gap:8px;padding:8px}.camgrid small{display:none}.camgrid b{font-size:13px;padding:6px 7px 0}.camgrid button{padding-bottom:7px}
+  .cambar{padding:6px 10px}.cambar p{font-size:12.5px}.cambar b{display:block;font-size:14px}.cambox{flex:0 0 auto;aspect-ratio:16/9;min-height:0}.bottom button{font-size:14px;padding:7px 4px}}
+@media (max-height:480px){#cam{display:block}#cams,.camnote{display:none}.cambar{padding:3px 10px}}
 /* model drawings never show under radar or satellite */
 body:not([data-view=models]) :is(.leaflet-wx-pane,.leaflet-iso-pane)>canvas{display:none}
+@media (min-width:641px) and (max-width:1560px){.row{gap:8px 9px}.row .seg button,.row .rb{padding-left:8px;padding-right:8px}.tabs button{padding:6px 8px;font-size:13px}h1{padding:4px 6px}#run{max-width:205px}}

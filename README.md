@@ -18,6 +18,8 @@ The first run downloads several past runs of every model. It stops at 40 minutes
 - **Radar:** NWS NEXRAD base reflectivity, one site or all of the Northeast, looped over the past 1, 3 or 6 hours. Tiles and scan times come from Iowa Environmental Mesonet and load directly in the browser.
 - **Satellite:** GOES-19 Northeast pictures from NOAA/NESDIS/STAR, also loaded directly. `site/live.js` holds both.
 
+- **Webcams:** Mount Washington Observatory cameras. YouTube changes a live stream's address when it restarts, so `scripts/webcams.py` re-reads the Observatory's pages every 3 hours and saves the current links.
+
 The site can be added to a phone home screen (`site/manifest.webmanifest`, `site/sw.js`). When changing `sw.js` caching, raise the number in its cache names.
 
 ## Using the page
