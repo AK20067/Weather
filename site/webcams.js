@@ -2,6 +2,8 @@
 /* Webcams tab. Links below are a starting point; data/webcams.json, refreshed by scripts/webcams.py, overrides them. */
 const CAMS = {
   bretton: {name: "Bretton Woods", about: "Mount Washington, the Cog Railway and the hotel, from Bretton Woods ski area", page: "view-from-bretton-woods", yt: "lszYWqVLg9w"},
+  bwmountain: {name: "BW mountain", about: "Bretton Woods ski area camera", url: "https://share.earthcam.net/public/tJ90CoLmq7TzrY396Yd88OU2Ku2wsJIhhIYM-honxgs/bretton_woods"},
+  bwbase: {name: "BW base lodge", about: "Bretton Woods base lodge", url: "https://share.earthcam.net/public/tJ90CoLmq7TzrY396Yd88MlGBqOqJTN_pjTjufj7dk4/base_lodge"},
   deck: {name: "Observation deck", about: "Summit of Mount Washington, looking east", page: "observation-deck-weather-camera", yt: "XLP41GH-amE"},
   tower: {name: "Summit tower", about: "From the top of the Observatory tower", page: "tower-weather-camera", yt: "qFuFV3qrVho"},
   cogup: {name: "Cog (up)", about: "Waumbek Station, looking up the tracks toward the summit", page: "cog-waumbek-station-upthetracks", yt: "1jiuJY7McAU"},
@@ -9,7 +11,7 @@ const CAMS = {
   cannon: {name: "Cannon", about: "Near the summit of Cannon Mountain, Franconia Notch", page: "cannon-mountain-weather-cam", yt: "NNF7tXuJUSs"},
   cranmore: {name: "Cranmore", about: "North Conway from the top of Cranmore Mountain", page: "cranmore-mountain-mesiter-cam", yt: "TMwZInXDfvI"},
 };
-const MWO = "https://mountwashington.org/weather-cams/";
+const MWO = "https://mountwashington.org/weather-cams/", BW = "https://www.brettonwoods.com/live-cam-forecast/";
 const cams = {
   pick: "all", timer: null,
   async open() {
@@ -34,8 +36,9 @@ const cams = {
   grid() {
     const g = document.createElement("div"); g.className = "camgrid";
     for (const [k, c] of Object.entries(CAMS)) {
-      const b = document.createElement("button"), i = new Image(), n = document.createElement("b"), a = document.createElement("small");
-      i.alt = ""; i.onerror = () => i.classList.add("none"); i.onload = () => i.classList.remove("none"); i.src = this.still(c); i._c = c;
+      const b = document.createElement("button"), i = document.createElement(c.yt ? "img" : "span"), n = document.createElement("b"), a = document.createElement("small");
+      if (c.yt) { i.alt = ""; i.onerror = () => i.classList.add("none"); i.onload = () => i.classList.remove("none"); i.src = this.still(c); i._c = c; }
+      else { i.className = "nostill"; i.textContent = "Live video"; } // EarthCam gives no still picture to show here
       n.textContent = c.name; a.textContent = c.about; b.append(i, n, a); b.onclick = () => this.choose(k); g.append(b);
     }
     $("camview").append(g, this.thanks());
@@ -46,13 +49,15 @@ const cams = {
     bar.className = "cambar"; box.className = "cambox";
     n.textContent = c.name; txt.append(n, " " + c.about); bar.append(txt);
     f.title = `${c.name} live camera`; f.allow = "autoplay; fullscreen; picture-in-picture; encrypted-media"; f.allowFullscreen = true; f.referrerPolicy = "strict-origin-when-cross-origin"; // YouTube refuses to play without a referrer
-    f.src = `https://www.youtube.com/embed/${c.yt}?autoplay=1&mute=1&playsinline=1&rel=0`;
+    f.src = c.url || `https://www.youtube.com/embed/${c.yt}?autoplay=1&mute=1&playsinline=1&rel=0`;
     box.append(f); $("camview").append(bar, box, this.thanks(c));
   },
   thanks(c) {
     const p = document.createElement("p"); p.className = "camnote";
     const link = (t, u) => { const a = document.createElement("a"); a.textContent = t; a.href = u; a.target = "_blank"; a.rel = "noopener"; return a; };
-    p.append("Not loading? ", link(c ? "Open this camera on the Observatory\u2019s site" : "See the cameras on the Observatory\u2019s site", c ? `${MWO}${c.page}/` : "https://mountwashington.org/webcams/"), ". Cameras are run by the nonprofit Mount Washington Observatory. ", link("Donate", "https://mountwashington.org/donate/")); return p;
+    if (c?.url) p.append("Not loading? ", link("Open this stream in a new tab", c.url), " or ", link("see it on the Bretton Woods site", BW), ". Camera by Bretton Woods and EarthCam.");
+    else p.append("Not loading? ", link(c ? "Open this camera on the Observatory\u2019s site" : "See the cameras on the Observatory\u2019s site", c ? `${MWO}${c.page}/` : "https://mountwashington.org/webcams/"), c ? ". Camera by the nonprofit Mount Washington Observatory. " : ". BW cameras are from Bretton Woods; the rest are run by the nonprofit Mount Washington Observatory. ", link("Donate to the Observatory", "https://mountwashington.org/donate/"));
+    return p;
   },
 };
 $("cam").onchange = e => cams.choose(e.target.value);
